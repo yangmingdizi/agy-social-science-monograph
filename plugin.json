@@ -1,0 +1,14 @@
+{
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
+  "name": "social-science-monograph",
+  "displayName": "Social Science Monograph Engine (200k Book-as-Code)",
+  "version": "1.0.0",
+  "description": "Book-as-Code multi-agent methodology and skill for architecting, researching, drafting, peer-reviewing, and compiling 200,000+ character original social science monographs.",
+  "author": "yangmingdizi",
+  "repository": "https://github.com/yangmingdizi/agy-social-science-monograph",
+  "suggestedPrompts": [
+    "/social-science-monograph /grill-me 我想撰写一部20万字的原创社科专著，请先对我的核心命题进行苏格拉底式追问与理论破壁",
+    "/social-science-monograph /run-workflow 按 Phase 4 流水线连续推进所有未完成章节，每节过硬门禁与 Reviewer #2 盲审后自动打卡提交",
+    "/social-science-monograph 检查当前书稿工程进度，并从上次额度耗尽停下的模块无缝继续"
+  ]
+}

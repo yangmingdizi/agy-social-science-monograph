@@ -1,0 +1,65 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Monograph Concept Dictionary",
+  "type": "object",
+  "required": ["book_title", "core_concepts"],
+  "properties": {
+    "book_title": {
+      "type": "string",
+      "description": "Working title of the social science monograph."
+    },
+    "core_concepts": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "term",
+          "en_term",
+          "definition",
+          "analytical_level",
+          "boundary_conditions",
+          "forbidden_synonyms",
+          "first_introduced_in"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^C[0-9]{2,}$",
+            "description": "Unique concept ID, e.g., C01."
+          },
+          "term": {
+            "type": "string",
+            "description": "Canonical Chinese term used verbatim across the book."
+          },
+          "en_term": {
+            "type": "string",
+            "description": "Canonical English rendering for academic dialogue."
+          },
+          "definition": {
+            "type": "string",
+            "description": "Rigorous operational and analytical definition."
+          },
+          "analytical_level": {
+            "type": "string",
+            "enum": ["micro", "meso", "macro", "cross-level"]
+          },
+          "boundary_conditions": {
+            "type": "string",
+            "description": "Scope conditions under which this concept holds or fails."
+          },
+          "forbidden_synonyms": {
+            "type": "array",
+            "items": { "type": "string" },
+            "description": "Near-synonyms or vague buzzwords that must NEVER replace the canonical term."
+          },
+          "first_introduced_in": {
+            "type": "string",
+            "description": "Section ID where this concept is formally defined, e.g., intro_sec01 or ch01_sec02."
+          }
+        }
+      }
+    }
+  }
+}

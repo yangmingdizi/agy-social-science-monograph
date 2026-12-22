@@ -1,0 +1,88 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Monograph Master Outline State Machine",
+  "type": "object",
+  "required": ["book_title", "subtitle", "target_total_cn_chars", "volumes", "sections"],
+  "properties": {
+    "book_title": { "type": "string" },
+    "subtitle": { "type": "string" },
+    "target_total_cn_chars": {
+      "type": "integer",
+      "minimum": 30000,
+      "default": 200000
+    },
+    "volumes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["volume_id", "title", "core_question", "evidence_file"],
+        "properties": {
+          "volume_id": { "type": "string", "description": "e.g., vol0, vol1, vol2" },
+          "title": { "type": "string" },
+          "core_question": { "type": "string" },
+          "evidence_file": { "type": "string", "description": "Relative path under evidence/, e.g., evidence/vol1_evidence.md" }
+        }
+      }
+    },
+    "sections": {
+      "type": "array",
+      "minItems": 5,
+      "items": {
+        "type": "object",
+        "required": [
+          "order",
+          "id",
+          "volume_id",
+          "chapter_num",
+          "chapter_title",
+          "section_num",
+          "title",
+          "target_cn_chars",
+          "opening_paradox",
+          "dialogue_theories",
+          "core_mechanism",
+          "key_concepts",
+          "required_evidence_ids",
+          "bridge_from_prev",
+          "bridge_to_next",
+          "status"
+        ],
+        "properties": {
+          "order": { "type": "integer", "minimum": 1 },
+          "id": {
+            "type": "string",
+            "pattern": "^[a-z0-9_]+$",
+            "description": "Unique filename-safe section ID, e.g., intro_sec01, ch01_sec01, epilogue_sec01"
+          },
+          "volume_id": { "type": "string" },
+          "chapter_num": { "type": "integer", "minimum": 0 },
+          "chapter_title": { "type": "string" },
+          "section_num": { "type": "integer", "minimum": 1 },
+          "title": { "type": "string" },
+          "target_cn_chars": { "type": "integer", "minimum": 2500, "default": 4200 },
+          "opening_paradox": { "type": "string" },
+          "dialogue_theories": {
+            "type": "array",
+            "items": { "type": "string" }
+          },
+          "core_mechanism": { "type": "string" },
+          "key_concepts": {
+            "type": "array",
+            "items": { "type": "string" }
+          },
+          "required_evidence_ids": {
+            "type": "array",
+            "items": { "type": "string" }
+          },
+          "bridge_from_prev": { "type": "string" },
+          "bridge_to_next": { "type": "string" },
+          "status": {
+            "type": "string",
+            "enum": ["pending", "drafting", "review_failed", "done"]
+          },
+          "actual_cn_chars": { "type": "integer", "minimum": 0 }
+        }
+      }
+    }
+  }
+}
