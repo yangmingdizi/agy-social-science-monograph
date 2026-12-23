@@ -91,7 +91,12 @@ def main() -> int:
                 )
 
     # 2. Copy black-box helper scripts into project scripts/ so workflows are self-contained
-    for helper_name in ("verify_section.py", "book_status.py", "compile_book.py"):
+    for helper_name in (
+        "audit_chinese_prose.py",
+        "verify_section.py",
+        "book_status.py",
+        "compile_book.py",
+    ):
         src = script_dir / helper_name
         dst = target / "scripts" / helper_name
         if src.exists():
@@ -211,6 +216,7 @@ def main() -> int:
             "architecture/00_core_thesis.md",
             "architecture/01_concept_dictionary.json",
             "architecture/02_master_outline.json",
+            "scripts/audit_chinese_prose.py",
             "scripts/verify_section.py",
             "scripts/book_status.py",
             "scripts/compile_book.py",

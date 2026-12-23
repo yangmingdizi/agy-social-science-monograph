@@ -7,28 +7,17 @@ import re
 import sys
 from pathlib import Path
 
-DEFAULT_FORBIDDEN_PHRASES = [
-    "总而言之",
-    "综上所述",
-    "值得注意的是",
-    "不可否认",
-    "是一把双刃剑",
-    "双刃剑",
-    "不仅如此",
-    "毋庸置疑",
-    "显而易见",
-    "不言而喻",
-    "在这个瞬息万变的时代",
-    "随着社会的发展",
-    "随着时代的发展",
-    "让我们拭目以待",
-    "具有重要意义",
-    "具有深远意义",
-    "提供了新的视角",
-    "注入了新的活力",
-    "发人深省",
-    "引人深思",
-]
+SCRIPT_DIR = Path(__file__).resolve().parent
+if str(SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPT_DIR))
+
+import audit_chinese_prose  # noqa: E402
+
+DEFAULT_FORBIDDEN_PHRASES = list(
+    dict.fromkeys(
+        audit_chinese_prose.TIER_A_CLICHES + audit_chinese_prose.TIER_A_COLLOQUIAL_BUZZWORDS
+    )
+)
 
 CJK_RE = re.compile(r"[\u4e00-\u9fff]")
 LIST_LINE_RE = re.compile(r"^\s*(?:[-*+]\s+|\d+[.)、]\s+|[（(]\d+[)）]\s+)")
@@ -48,7 +37,7 @@ def load_json(path: Path) -> dict:
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Verify pure CJK character count, anti-AI cliches, prose density, and concept alignment."
+        description="Verify pure CJK character count, anti-AI cliches, prose density, prose score, and concept alignment."
     )
     parser.add_argument("markdown_file", help="Path to the drafted section Markdown file.")
     parser.add_argument(
@@ -72,6 +61,12 @@ def parse_args() -> argparse.Namespace:
         type=float,
         default=0.05,
         help="Maximum allowed ratio of bullet/numbered list + H3-H6 lines to non-empty lines (default: 0.05).",
+    )
+    parser.add_argument(
+        "--min-prose-score",
+        type=int,
+        default=70,
+        help="Minimum Chinese prose de-AI score required (0 disables score hard-gate; default: 70).",
     )
     parser.add_argument(
         "--allow-unverified",
@@ -108,7 +103,6 @@ def main() -> int:
 
     outline_path = workspace / "architecture" / "02_master_outline.json"
     concepts_path = workspace / "architecture" / "01_concept_dictionary.json"
-    custom_blacklist_path = workspace / "architecture" / "forbidden_phrases.txt"
 
     outline = load_json(outline_path)
     concepts_data = load_json(concepts_path)
@@ -130,6 +124,19 @@ def main() -> int:
     errors = []
     warnings = []
 
+    # Run empirical Chinese prose audit (handles quote/blockquote masking & workspace configs)
+    prose_audit = audit_chinese_prose.audit_text(
+        text,
+        filename=md_path.name,
+        workspace=workspace,
+        include_candidates=False,
+        max_hits=10,
+    )
+    tier_a = prose_audit["tier_a_hard_hits"]
+    tier_b = prose_audit["tier_b_style_hits"]
+    tier_f = prose_audit["tier_f_fingerprints"]
+    tier_c = prose_audit["tier_c_distribution"]
+
     # 1. Pure CJK character count check
     cjk_count = count_cjk(text)
     if cjk_count < min_chars:
@@ -138,24 +145,60 @@ def main() -> int:
             f"纯汉字字数不足：当前 {cjk_count} 字，硬门禁最低要求 {min_chars} 字（还差 {deficit} 字）。请深化微观机制推演与案例深描，切勿注水。"
         )
 
-    # 2. Forbidden AI cliche check
-    forbidden_phrases = list(DEFAULT_FORBIDDEN_PHRASES)
-    if custom_blacklist_path.exists():
-        extra = [
-            ln.strip()
-            for ln in custom_blacklist_path.read_text(encoding="utf-8").splitlines()
-            if ln.strip() and not ln.strip().startswith("#")
-        ]
-        forbidden_phrases.extend(extra)
-
-    cliche_hits = []
-    for idx, ln in enumerate(lines, start=1):
-        for phrase in dict.fromkeys(forbidden_phrases):
-            if phrase in ln:
-                cliche_hits.append(f"L{idx}: '{phrase}'")
-    if cliche_hits:
+    # 2. Quote/blockquote-masked Tier A forbidden AI cliche & buzzword check
+    if tier_a["count"] > 0:
+        cliche_hits = [f"L{h['line']}: '{h['phrase']}'" for h in tier_a["hits"][:10]]
         errors.append(
-            f"命中 AI 套话黑名单（共 {len(cliche_hits)} 处）：{', '.join(cliche_hits[:10])}。请删改为空手直入的实体机制推演。"
+            f"命中 AI 套话/非学术俗语黑名单（共 {tier_a['count']} 处，已豁免引文与 > 引用块）：{', '.join(cliche_hits)}。请删改为空手直入的实体机制推演。"
+        )
+
+    # 2b. Prose audit hard-gates (Tier F / B05 / score)
+    if tier_f["bold_lead_list_lines"] > 0:
+        sample_lines = ", ".join(f"L{it['line']}" for it in tier_f["bold_lead_list_examples"][:5])
+        errors.append(
+            f"存在粗体引导卡片式列表（{tier_f['bold_lead_list_lines']} 行：{sample_lines}）。请改写为连贯学术论证段落。"
+        )
+
+    b05 = tier_b["B05_VAGUE_ATTRIBUTION"]
+    if b05["count"] > 0:
+        sample_b05 = ", ".join(f"L{ex['line']}: '{ex['match']}'" for ex in b05["examples"][:5])
+        errors.append(
+            f"命中无源模糊归因 B05_VAGUE_ATTRIBUTION（{b05['count']} 处：{sample_b05}）。请补入具体作者/年份/[EV-...] 证据编号，或删去虚指。"
+        )
+
+    if tier_f["straight_quote_cjk_hits"] > 3:
+        errors.append(
+            f"包裹汉字的半角直引号过多（{tier_f['straight_quote_cjk_hits']} 对，硬门禁上限 3 对）。请运行 audit_chinese_prose.py --fix-quotes 自动修复为全角引号。"
+        )
+    elif tier_f["straight_quote_cjk_hits"] > 0:
+        warnings.append(
+            f"检测到 {tier_f['straight_quote_cjk_hits']} 对包裹汉字的半角直引号，建议运行 --fix-quotes 统一为全角引号。"
+        )
+
+    if args.min_prose_score > 0 and prose_audit["score"] < args.min_prose_score:
+        ss = prose_audit["subscores"]
+        errors.append(
+            f"中文文气去 AI 分未达标：当前 {prose_audit['score']}/100，最低要求 {args.min_prose_score}（词汇纯净 {ss['lexical_purity']} / 句法自然 {ss['syntactic_naturalness']} / 节奏推进 {ss['rhythm_and_propulsion']} / 学术严谨 {ss['academic_rigor']}）。"
+        )
+
+    # 2c. Non-blocking prose warnings (Tier B exceeded excluding B05, em-dash, ultra-long sentences)
+    exceeded_tier_b = []
+    for rid, info in tier_b.items():
+        if info["exceeded"]:
+            exceeded_tier_b.append(rid)
+            if rid != "B05_VAGUE_ATTRIBUTION":
+                warnings.append(
+                    f"风格病灶超标 {rid}（{info['label']}）：{info['count']} 处，{info['per_1k_chars']}/千字（阈值 {info['threshold_per_1k']}）。"
+                )
+
+    if tier_f["em_dash_warn"]:
+        warnings.append(
+            f"破折号密度偏高：当前 {tier_f['em_dash_per_1k']}/千字（共 {tier_f['em_dash_count']} 处，建议 ≤ 2.0/千字；若 style_anchor.md 本身高于 2.0/千字则自动豁免）。"
+        )
+
+    if tier_c["ultra_long_sentences_gt90"] > 2:
+        warnings.append(
+            f"超长句（>90 纯汉字）偏多：当前 {tier_c['ultra_long_sentences_gt90']} 句，建议拆分以增强学术呼吸感（遥测提示，不单独触发失败）。"
         )
 
     # 3. Structural prose density (anti-list / anti-outline padding)
@@ -228,6 +271,27 @@ def main() -> int:
             encoding="utf-8",
         )
 
+    prose_summary = {
+        "score": prose_audit["score"],
+        "min_prose_score": args.min_prose_score,
+        "subscores": prose_audit["subscores"],
+        "tier_a_count": tier_a["count"],
+        "tier_a_by_phrase": tier_a["by_phrase"],
+        "tier_b_exceeded": exceeded_tier_b,
+        "tier_b_summary": {
+            rid: {
+                "count": info["count"],
+                "per_1k_chars": info["per_1k_chars"],
+                "threshold_per_1k": info["threshold_per_1k"],
+                "exceeded": info["exceeded"],
+            }
+            for rid, info in tier_b.items()
+        },
+        "tier_f_fingerprints": tier_f,
+        "tier_c_distribution": tier_c,
+        "x_tier_protected_notes": prose_audit["x_tier_protected_notes"],
+    }
+
     result = {
         "pass": passed,
         "section_id": section_id,
@@ -240,6 +304,7 @@ def main() -> int:
         "marked_done": bool(passed and args.mark_done and section_meta is not None),
         "errors": errors,
         "warnings": warnings,
+        "prose_audit": prose_summary,
     }
 
     if args.json:
@@ -247,7 +312,9 @@ def main() -> int:
     else:
         status_tag = "PASS" if passed else "FAIL"
         print(
-            f"[{status_tag}] {section_id} | 纯汉字: {cjk_count}/{min_chars} | 列表/小标题率: {list_ratio:.1%} | 段落数: {len(prose_paragraphs)}"
+            f"[{status_tag}] {section_id} | 纯汉字: {cjk_count}/{min_chars} | "
+            f"文气分: {prose_audit['score']}/{args.min_prose_score} | "
+            f"列表/小标题率: {list_ratio:.1%} | 段落数: {len(prose_paragraphs)}"
         )
         for e in errors:
             print(f"  [ERROR] {e}")

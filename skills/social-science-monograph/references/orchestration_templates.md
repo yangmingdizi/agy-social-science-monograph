@@ -1,6 +1,6 @@
 # 多智能体编排与断点续跑流水线蓝图 (Orchestration Templates)
 
-当进入 **Phase 3（实证弹药库）**、**Phase 4（20 万字逐节闭环生产）** 或 **Phase 5（全书统稿）** 时，读取本参考手册以选择最佳多智能体编排方式。
+当进入 **Phase 3（实证弹药库）**、**Phase 4（20 万字逐节闭环生产）**、**Phase 5（全书统稿）** 或 **存量书稿三层去 AI 味精修** 时，读取本参考手册以选择最佳多智能体编排方式。相关标准与技法见 [peer_review_rubric.md](./peer_review_rubric.md) 与 [chinese_prose_craft.md](./chinese_prose_craft.md)。
 
 ---
 
@@ -27,13 +27,13 @@
 
 ---
 
-## 2. Phase 4：20 万字逐节生产与对抗审稿闭环
+## 2. Phase 4：20 万字逐节生产与三层对抗审稿闭环
 
-**核心铁律**：绝对禁止在主对话窗口直接连续撰写多个小节！每一节必须在**独立的全新子会话上下文**中完成起草与审稿，写完即释放上下文，依靠磁盘状态机传递记忆。
+**核心铁律**：绝对禁止在主对话窗口直接连续撰写多个小节！每一节必须在**独立的全新子会话上下文**中完成起草、定量脚本检测、三层语义与词性盲审、以及信息守恒精修，写完即释放上下文，依靠磁盘状态机传递记忆。
 
 ### 模式 A：Dynamic Workflows 脚本化流水线（用户触发 `/run-workflow` 时使用）
 
-当通过 `/run-workflow` 执行时，可基于以下 Python 编排骨架生成并保存 `scripts/write_book_workflow.py`（天然支持 5 小时额度耗尽后重跑续接）：
+当通过 `/run-workflow` 执行时，可基于以下 Python 编排骨架生成并保存 `scripts/write_book_workflow.py`（天然支持 5 小时额度耗尽后重跑续接，内含 `--fix-quotes` 引号标准化、`--candidates` 语义候选抽取与 `semantic_audit` 结构化盲审）：
 
 ```python
 import json
@@ -42,23 +42,100 @@ from pathlib import Path
 
 REVIEW_SCHEMA = {
     "type": "object",
-    "required": ["pass", "scores", "fatal_flaws", "rewrite_instructions"],
+    "required": ["pass", "scores", "semantic_audit", "fatal_flaws", "rewrite_instructions"],
     "properties": {
         "pass": {"type": "boolean"},
         "scores": {
             "type": "object",
-            "required": ["mechanism_depth", "empirical_granularity", "concept_rigor", "prose_tension"],
+            "required": [
+                "mechanism_depth",
+                "empirical_granularity",
+                "theoretical_dialogue",
+                "concept_rigor",
+                "prose_tension",
+            ],
             "properties": {
                 "mechanism_depth": {"type": "integer"},
                 "empirical_granularity": {"type": "integer"},
+                "theoretical_dialogue": {"type": "integer"},
                 "concept_rigor": {"type": "integer"},
                 "prose_tension": {"type": "integer"},
             },
         },
+        "semantic_audit": {
+            "type": "object",
+            "required": [
+                "synonym_renaming_heavy_paras",
+                "false_connectors",
+                "conclusion_colons",
+                "high_isomorphism_triplets",
+                "pos_inference_flaws",
+            ],
+            "properties": {
+                "synonym_renaming_heavy_paras": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "段内同义重命名 >=2组 的重灾段落定位与轮换词链",
+                },
+                "false_connectors": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "表面有连接词实际关系不清的段间接口（及 >=6 明确承接连环预警）",
+                },
+                "conclusion_colons": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "冒号分类判为『结论提示』的正文句子（排除空转提示 X 级与引语）",
+                },
+                "high_isomorphism_triplets": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "判为『高度同构』的连续三句组定位与骨架",
+                },
+                "pos_inference_flaws": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "词性搭配与推导缺陷：一词统摄不相称宾语、前提越界、限定词篡改、隐喻串画（含可确定/较可能/待上下文）",
+                },
+            },
+        },
         "fatal_flaws": {"type": "array", "items": {"type": "string"}},
-        "rewrite_instructions": {"type": "string"},
+        "rewrite_instructions": {
+            "type": "string",
+            "description": "具体到段落的手术级最小改动指令，必须强制信息守恒（保留数字、年份、百分比、引证、行动者与限定词，严禁虚构事实，保护引语与 X 级项）",
+        },
     },
 }
+
+
+def run_json_cmd(cmd):
+    proc = subprocess.run(cmd, capture_output=True, text=True)
+    if proc.stdout.strip():
+        try:
+            return proc.returncode, json.loads(proc.stdout)
+        except json.JSONDecodeError:
+            pass
+    return proc.returncode, {"pass": False, "errors": [proc.stderr.strip() or proc.stdout.strip()]}
+
+
+def summarize_candidates(cand_payload, max_items=12):
+    sc = cand_payload.get("semantic_candidates", cand_payload) if isinstance(cand_payload, dict) else {}
+    keys = [
+        "paragraphs_for_renaming",
+        "paragraph_transitions",
+        "colon_sentences",
+        "isomorphic_triplets",
+        "pos_collocation_candidates",
+    ]
+    summary = {}
+    for k in keys:
+        items = sc.get(k, [])
+        if isinstance(items, list):
+            summary[k] = {"count": len(items), "samples": items[:max_items]}
+        else:
+            summary[k] = items
+    return summary
+
 
 outline_path = Path("architecture/02_master_outline.json")
 outline = json.loads(outline_path.read_text(encoding="utf-8"))
@@ -71,8 +148,10 @@ pending = [
 ]
 log(f"Found {len(pending)}/{len(sections)} pending sections to produce.")
 
+
 async def produce_one_section(sec):
     sid = sec["id"]
+    md_path = f"manuscript/{sid}.md"
     idx = next(i for i, x in enumerate(sections) if x["id"] == sid)
     prev_id = sections[idx - 1]["id"] if idx > 0 else None
     prev_summary = (
@@ -81,38 +160,59 @@ async def produce_one_section(sec):
         else "（本书开篇首节，无前节摘要）"
     )
     ev_file = volumes.get(sec["volume_id"], "evidence/")
+    style_anchor_note = (
+        "architecture/style_anchor.md（存在！指纹指标与句风冲突时以本文件为最高准绳）"
+        if Path("architecture/style_anchor.md").exists()
+        else "（未配置 architecture/style_anchor.md，按默认学术散文标准执行）"
+    )
 
     phase(f"Draft & Review: {sid}")
     drafter = agent(role=f"Author {sid}")
 
-    draft_prompt = f"""请严格遵循根目录 GEMINI.md 最高准则，撰写专著小节 `{sid}`（《{sec['title']}》）并保存至 `manuscript/{sid}.md`。
+    draft_prompt = f"""请严格遵循根目录 GEMINI.md 最高准则与 `references/chinese_prose_craft.md`（若不在项目内则读取技能目录对应参考文件），撰写专著小节 `{sid}`（《{sec['title']}》）并保存至 `{md_path}`。
 必读上下文文件（仅读这些文件，保持注意力纯粹）：
 1. `architecture/00_core_thesis.md`（全书核心公理）
 2. `architecture/01_concept_dictionary.json`（核心概念强类型词典）
-3. 前一节衔接摘要：`{prev_summary}`
-4. 本卷已核实实证库：`{ev_file}`
-5. 本节总纲任务卡：`{json.dumps(sec, ensure_ascii=False)}`
+3. 风格锚点：{style_anchor_note}
+4. 前一节衔接摘要：`{prev_summary}`
+5. 本卷已核实实证库：`{ev_file}`
+6. 本节总纲任务卡：{json.dumps(sec, ensure_ascii=False)}
 
-硬性指标：
+硬性指标与交稿前命令：
 - 纯汉字字数 >= {sec.get('target_cn_chars', 4200)} 字；
 - 四步学术推演：具体悖论/历史切片切入 -> 点名既有范式盲区 -> 微观行动者激励与制度摩擦深描 -> 边界条件与反例回应；
-- 写完后先自行运行 `python3 scripts/verify_section.py manuscript/{sid}.md --section-id {sid}` 并修复所有报错，再汇报完成。"""
+- 写完后先运行引号规范化：`python3 scripts/audit_chinese_prose.py {md_path} --fix-quotes`；
+- 再运行硬门禁：`python3 scripts/verify_section.py {md_path} --section-id {sid}`（默认 `--min-prose-score 70`）并修复所有报错，再汇报完成。"""
 
     await drafter(draft_prompt, schema={"type": "string"})
 
     for attempt in range(1, 4):
-        gate = subprocess.run(
-            ["python3", "scripts/verify_section.py", f"manuscript/{sid}.md", "--section-id", sid, "--json"],
-            capture_output=True, text=True
+        _, gate_res = run_json_cmd(
+            ["python3", "scripts/verify_section.py", md_path, "--section-id", sid, "--json"]
         )
-        gate_res = json.loads(gate.stdout) if gate.stdout.strip() else {"pass": False, "errors": [gate.stderr]}
+        _, cand_res = run_json_cmd(
+            ["python3", "scripts/audit_chinese_prose.py", md_path, "--workspace", ".", "--candidates", "--json"]
+        )
+        cand_summary = summarize_candidates(cand_res)
+        prose_summary = gate_res.get("prose_audit", {})
 
         review = await agent(
-            f"""请作为最严苛的匿名审稿人（Reviewer #2），对照 `architecture/00_core_thesis.md`、`architecture/01_concept_dictionary.json`、前一节摘要 `{prev_summary}` 及本节任务卡 `{json.dumps(sec, ensure_ascii=False)}`，严格审阅 `manuscript/{sid}.md`：
-1. 是否存在“同义反复”或只摆观点不推演微观因果机制？
-2. 案例是真正融入机制深描，还是生硬贴标签？
-3. 是否与前一节车轱辘话重复？是否有教科书综述腔或翻译腔？
-若任一维度低于 8/10 分，或者硬门禁结果 `{json.dumps(gate_res['errors'], ensure_ascii=False)}` 非空，必须设 pass=false 并给出具体到段落的手术级重写指令。""",
+            f"""请作为最严苛的匿名审稿人（Reviewer #2），依据 `references/peer_review_rubric.md`（五维盲审量表 + 三层去 AI 味与词性推导专项协议），对照 `architecture/00_core_thesis.md`、`architecture/01_concept_dictionary.json`、风格锚点 `{style_anchor_note}`、前一节摘要 `{prev_summary}` 及本节任务卡 {json.dumps(sec, ensure_ascii=False)}，严格审阅 `{md_path}`：
+
+【脚本层汇总 (Layer 1)】
+- 硬门禁 errors：{json.dumps(gate_res.get('errors', []), ensure_ascii=False)}
+- prose_audit 摘要：{json.dumps(prose_summary, ensure_ascii=False)}
+- 提示：引号 `“…”`/`「…」` 与 `>` 块引用内一手史料已遮蔽豁免，严禁误改；Tier C 节奏遥测不作硬打回依据。
+
+【语义与词性候选摘要 (Layer 2)】
+{json.dumps(cand_summary, ensure_ascii=False)}
+
+【盲审与输出要求】
+1. 逐项评估五维分数（均须 >= 8/10 方可通过）。
+2. 对照候选摘要完成四项封闭标签语义判读（段内同义重命名 / 段间衔接接口与 >=6 连环 / 正文冒号分类 / 连续三句同构）及词性搭配与推导审计（一词统摄不相称宾语、前提条件越界、限定词篡改、隐喻中途换画面），填入 `semantic_audit` 五个字段。
+3. 严守 X 级反误伤边界（序数词小标题、实质性“这意味着”、空转句引列表、正文研究设问、有据概括与精确数字永不误改，禁止为拉高 CV 机械切碎长句）；比喻贴切度（H 级）只标出供作者确认。
+4. 若任一维度 < 8 分、脚本 `errors` 非空，或 `semantic_audit` 命中确定性严重缺陷，必须设 `pass=false`。
+5. `rewrite_instructions` 必须遵循**最小改动与信息守恒**：明确要求保留全部数字、年份、百分比、`（作者，年份）`/`[EV-...]` 引证、行动者与限定词（可能/部分/仅在…时），严禁虚构事实。""",
             schema=REVIEW_SCHEMA,
             role=f"Reviewer#2 {sid} (R{attempt})",
         )
@@ -121,26 +221,35 @@ async def produce_one_section(sec):
             log(f"[{sid}] Passed Hard-Gate & Reviewer #2 on round {attempt}!")
             break
 
-        fix_prompt = f"""`manuscript/{sid}.md` 未通过第 {attempt} 轮审稿门禁：
+        fix_prompt = f"""`{md_path}` 未通过第 {attempt} 轮审稿门禁：
 - 脚本硬门禁报错：{json.dumps(gate_res.get('errors', []), ensure_ascii=False)}
+- 语义与词性审计缺陷：{json.dumps(review.get('semantic_audit', {}), ensure_ascii=False)}
 - Reviewer #2 致命缺陷：{json.dumps(review.get('fatal_flaws', []), ensure_ascii=False)}
 - 重写指令：{review.get('rewrite_instructions', '')}
-请对 `manuscript/{sid}.md` 进行深度重构扩写（严禁删减字数蒙混过关），并再次运行 `python3 scripts/verify_section.py manuscript/{sid}.md --section-id {sid}` 确保零报错。"""
+
+改写纪律（强制）：
+1. **信息守恒**：完整保留原稿中的全部数字、年份、百分比、引证（`（作者，年份）` / `[EV-...]`）、行动者、否定辖域与限定词（可能/部分/仅在…时）；严禁删减字数蒙混过关，严禁虚构新事实或新出处。
+2. **反误伤**：不改 `“…”`/`「…」`/`>` 引文原话，不改 X 级保护项，不为拉高句长 CV 机械切碎句子。
+3. 修改完成后依次运行：
+   - `python3 scripts/audit_chinese_prose.py {md_path} --fix-quotes`
+   - `python3 scripts/verify_section.py {md_path} --section-id {sid}`
+   确保零报错后再汇报。"""
         await drafter(fix_prompt, schema={"type": "string"})
 
     # Checkpoint: generate 300-char causal bridge summary + mark done + git commit
     await agent(
-        f"读取 `manuscript/{sid}.md`，提炼一段 250-350 纯汉字的《高密度论证演进与未决张力摘要》（重点记录：本节已证成的核心机制增量、已用过的核心案例、留给下一节的理论悬念），写入 `architecture/summaries/{sid}_summary.md`。",
+        f"读取 `{md_path}`，提炼一段 250-350 纯汉字的《高密度论证演进与未决张力摘要》（重点记录：本节已证成的核心机制增量、已用过的核心案例、留给下一节的理论悬念），写入 `architecture/summaries/{sid}_summary.md`。",
         schema={"type": "string"},
         role=f"Summarizer {sid}",
         model="flash",
     )
     subprocess.run(
-        ["python3", "scripts/verify_section.py", f"manuscript/{sid}.md", "--section-id", sid, "--mark-done"],
+        ["python3", "scripts/verify_section.py", md_path, "--section-id", sid, "--mark-done"],
         check=True,
     )
     subprocess.run(["git", "add", "manuscript/", "architecture/"], check=False)
     subprocess.run(["git", "commit", "-m", f"feat(manuscript): finalize {sid}"], check=False)
+
 
 await pipeline(pending, produce_one_section)
 ```
@@ -149,9 +258,16 @@ await pipeline(pending, produce_one_section)
 
 若未启动 `/run-workflow`，主 Agent 充当轻量级状态机调度器（主对话本身**不直接写几千字正文**，保持主上下文极度精简）：
 1. 运行 `python3 scripts/book_status.py --next-only` 获取下一待写模块 `sec`。
-2. 调用 `invoke_subagent`（`TypeName: "self"`, `Workspace: "inherit"`）派发**独立撰稿子智能体**完成 `manuscript/{sid}.md` 并自检通过 `verify_section.py`。
-3. 调用 `invoke_subagent`（`TypeName: "self"`, `Workspace: "inherit"`）派发**独立 Reviewer #2 子智能体**依据 `peer_review_rubric.md` 挑刺；若不达标，用 `send_message` 发回给刚才的撰稿子智能体精修。
-4. 通过后，生成 `architecture/summaries/{sid}_summary.md`，运行 `python3 scripts/verify_section.py manuscript/{sid}.md --section-id {sid} --mark-done` 并 `git commit`，立即推进下一节！
+2. 调用 `invoke_subagent`（`TypeName: "self"`, `Workspace: "inherit"`）派发**独立撰稿子智能体**：要求先读 `GEMINI.md`、`references/chinese_prose_craft.md`（及存在的 `architecture/style_anchor.md`）与本节必读上下文，完成 `manuscript/{sid}.md` 后依次运行：
+   - `python3 scripts/audit_chinese_prose.py manuscript/{sid}.md --fix-quotes`
+   - `python3 scripts/verify_section.py manuscript/{sid}.md --section-id {sid}`（默认 `--min-prose-score 70`）
+   零报错后再汇报。
+3. 主 Agent 随即执行两项只读探测，提取摘要数据：
+   - `python3 scripts/verify_section.py manuscript/{sid}.md --section-id {sid} --json`（取 `errors` 与 `prose_audit`）
+   - `python3 scripts/audit_chinese_prose.py manuscript/{sid}.md --workspace . --candidates --json`（取 `semantic_candidates` 摘要）
+4. 调用 `invoke_subagent`（`TypeName: "self"`, `Workspace: "inherit"`）派发**独立 Reviewer #2 子智能体**，传入上述脚本结果与候选摘要，严格依据 [peer_review_rubric.md](./peer_review_rubric.md) 执行五维盲审与三层去 AI 味/词性推导审计，并按 `semantic_audit` 五字段输出 JSON；重写指令必须显式要求**信息守恒**（保留数字、引证、行动者与限定词，不造假）。
+5. 若未通过，主 Agent 可先备份 `manuscript/{sid}.md` 副本，再用 `send_message` 将硬门禁报错、`semantic_audit` 与重写指令发回给撰稿子智能体做最小改动精修；精修后重跑 `--fix-quotes`、`verify_section.py`，必要时用 `--compare` 核验数字与引用无意外丢失。
+6. 通过后，生成 `architecture/summaries/{sid}_summary.md`，运行 `python3 scripts/verify_section.py manuscript/{sid}.md --section-id {sid} --mark-done` 并 `git commit`，立即推进下一节。
 
 ---
 
@@ -160,7 +276,70 @@ await pipeline(pending, produce_one_section)
 当 `book_status.py` 显示 `all_done: true` 时：
 1. **全局脉络体检**：派发“总主编 Agent”一次性读取 `architecture/summaries/*_summary.md`（50 节 × 300 字 ≈ 1.5 万字，完全装得进单次高注意力窗口！），诊断：
    - 跨卷、跨章是否存在案例重复消费（例如同一历史事件在第三章和第八章被重复当主案例讲述）？
-   - 核心概念从导论到结语是否存在内涵漂移或铺垫断层？
+   - 核心概念从导论到结语是否存在内涵漂移、同义轮换或铺垫断层？
+   - 可选批量运行 `python3 scripts/audit_chinese_prose.py manuscript/ --workspace . --json`，扫描全书是否仍有跨章节残余的高频病灶或风格漂移。
    - 输出 `architecture/global_polish_plan.json`（仅列出需微调的小节 ID 与具体手术指令）。
-2. **靶向微创手术**：按清单逐节微调过渡段或替换重复副案例，每改一节必须重新跑过 `verify_section.py`。
+2. **靶向微创手术**：按清单逐节微调过渡段或替换重复副案例（若涉及系统性文气精修，转入下文第 4 节独立流水线），每改一节必须重新跑过 `verify_section.py`。
 3. **一键编译发行**：运行 `python3 scripts/compile_book.py --formats md,docx,epub` 输出终稿与字数审计报告。
+
+---
+
+## 4. 存量书稿三层去 AI 味与中文学术文气精修独立流水线（De-AI Polish Workflow）
+
+本流水线对应 `Path C`，专用于对**已有草稿、单章初稿或已完成但文气偏“机味”的存量书稿**执行零编造、信息守恒的定点精修，可独立于 Phase 4 生产流程运行。
+
+### 改写范围声明（开工前约定）
+沿用 `shuorenhua` 边界分级，明确本次精修允许动用的幅度：
+- **`in-place`（句内原位改）**：只改句内措辞、动宾搭配与标点，不删句、不并句、不重排。
+- **`bounded`（保句结构改，默认推荐）**：允许局部精简套话壳，但不删有信息的整句、不重排段落；纯空话整句暂留原文，在文外清单单列“建议删除`【待确认】`”。
+- **`structural`（结构级精修，须用户显式授权）**：允许拆解伪清单为链式论证、重构“搭柜子”文献综述或调整过渡接口，但严格保留全部事实、引证与章节层级。
+
+### 四步执行闭环
+
+#### Step 1：全量定量检测与候选抽取（先留底，再诊断）
+1. **建立不可变备份**：将目标文稿复制至临时对比路径（如 `cp manuscript/{sid}.md /tmp/{sid}.before.md`），留作 Step 4 信息守恒对照基准。
+2. **核查风格基准**：若工作区存在 `architecture/style_anchor.md`，优先读取；所有破折号与句式倾向均以该文件为准。
+3. **运行定量检测 + 语义候选抽取**：
+   ```bash
+   python3 scripts/audit_chinese_prose.py manuscript/{sid}.md --workspace . --json --candidates --out /tmp/{sid}_audit_before.json
+   python3 scripts/verify_section.py manuscript/{sid}.md --section-id {sid} --min-prose-score 70 --json
+   ```
+   *(若精修对象为非完整小节片段，可在 `verify_section.py` 中附加 `--min-chars 0`；若仅做体检不拦门禁，可用 `--min-prose-score 0`。)*
+4. 记录 Tier A / B / F 命中明细、Tier C 遥测基线（**只读，不作目标值追求**），以及 `x_tier_protected_notes` 列出的受保护信号数量。
+
+#### Step 2：四项封闭标签语义判读 + 词性推导审计（安全直改 vs `【待确认】` 分流）
+对照 [peer_review_rubric.md](./peer_review_rubric.md) 第二节协议，对 `--candidates` 输出逐条独立打标（只用封闭标签、拿不准选 `无法判断`），结合 `chinese-pos-expression-audit` 词性检查，将全部发现严格分为三类：
+
+| 分流桶 | 纳入标准 | 处置方式 |
+| :--- | :--- | :--- |
+| **A. 安全直改项** | 零歧义 Tier A 套话/职场黑话、明确 `B01–B09` 病灶（除缺来源的 `B05`）、`bold_lead_list_lines` 伪卡片、`straight_quote_cjk_hits`、已确认为 `结论提示` 的冒号、确认为同概念轮换的 `同义重命名`（统一回原名）、`可确定` 的一词统摄双宾语拆配（如“缩短时间，降低错误率”） | 直接纳入 Step 3 手术清单执行 |
+| **B. 审慎确认项（`【待确认】`）** | 依赖作者意图、需补新实证或涉及范围变更的条目：缺出处的 `B05` 无源归属（`研究表明`/`有学者指出`，**绝不编造文献或擅删论断**）、H 级跨画面隐喻贴切度、`有关但转换突然` 的逻辑跳跃、存在两种实质不同读法的修饰歧义、以及 `bounded` 模式下拟删的纯空整句 | **暂不动正文**，在审修报告中逐条列明：原句位置、问题类别、所需信息/两种改法取舍，标为 `【待确认】` 交由作者/主编裁定 |
+| **C. 明确豁免项（永不改）** | `“…”`/`「…」`/`>` 块引用内一手史料与访谈原话；X 级保护项（序数词小标题、实质性“这意味着”、空转句引列表、正文研究设问、有据概括与精确数字本身、自然句长节奏）；`style_anchor.md` 明确允许的作者指纹 | 原样保留，在报告中注明豁免原因，防止后续环节误改 |
+
+#### Step 3：最小改动与信息守恒改写 + 引号标准化
+1. 仅针对 **A 桶（安全直改项）** 及作者明确放行的 **B 桶项** 逐处下刀，遵循六条铁律：
+   - **最小改动**：一处病灶只动解决该问题必需的字词，不顺手润色相邻正常句子。
+   - **信息守恒**：原文的每个数字、年份、百分比、引证编号、`（作者，年份）`、行动者、否定辖域与限定词（`可能`/`部分`/`通常`/`仅在…时`/`超过`）必须完整对应保留，严禁升级判断强度或补写原文没有的机制与数据。
+   - **不制造参差**：绝不为了拉高 `sentence_len_cv` 而机械切碎长句、拆分段落或强塞“说白了/老实说”。
+   - **结构不动**：保留标题层级、序数编号、图表、代码块与公式位置（除非用户显式授权 `structural` 模式）。
+   - **引文不动**：`“…”`、`「…」`、`>` 块引用内原话一字不改。
+   - **溯源记录**：每处改动记录 `原文片段 → 改后片段 + 规则编号/语义标签`，无法指明依据的改动一律撤销。
+2. 改写保存后，运行引号安全标准化（自动跳过 YAML frontmatter、代码块/行内代码、Markdown 链接与 HTML 标签）：
+   ```bash
+   python3 scripts/audit_chinese_prose.py manuscript/{sid}.md --fix-quotes
+   ```
+
+#### Step 4：`--compare` 信息守恒对照报告与回归门禁
+1. **生成前后对比与信息守恒审计报告**：
+   ```bash
+   python3 scripts/audit_chinese_prose.py /tmp/{sid}.before.md --compare manuscript/{sid}.md --out release/{sid}_deai_compare_report.md
+   ```
+   *(若需供下游脚本自动解析，追加 `--json` 选项。)*
+2. **报告核验要点**：
+   - **定量指标方向**：核对 Tier A / B / F 拟改项是否清零或给出合理保留说明；检查 Tier C 句长 CV / 段落分布未出现大幅人工摆动。
+   - **信息守恒硬核查**：逐项检查报告列出的 **丢失数字/年份/百分比** 与 **丢失 `（作者，年份）` / `[EV-...]` 引用**——只要存在任何非预期丢失，必须立即回补至改后稿并重新跑 `--compare`。
+3. **回归门禁验收**：
+   ```bash
+   python3 scripts/verify_section.py manuscript/{sid}.md --section-id {sid} --min-prose-score 70
+   ```
+   确认零报错后，向作者交付终稿及 `release/{sid}_deai_compare_report.md`（若仍有 `【待确认】` 项，附在回复末尾等待裁定；不得把待补来源或猜测直接塞进正文）。
