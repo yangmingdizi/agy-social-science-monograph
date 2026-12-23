@@ -125,7 +125,7 @@ TIER_B_REGEX = {
         r"|加以(?:分析|考察|解决)"
     ),
     "B03_PASSIVE_TRANSLATIONESE": re.compile(
-        r"被[^，。！？；\n]{1,16}所[\u4e00-\u9fff]{1,4}"
+        r"被[^，。！？；\n]{1,28}所[\u4e00-\u9fff]{1,4}"
     ),
     "B04_COPULA_AVOIDANCE": re.compile(
         r"作为[^，。！？；\n]{1,20}的(?:载体|缩影|体现|抓手)"

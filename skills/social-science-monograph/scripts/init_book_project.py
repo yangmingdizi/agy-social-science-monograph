@@ -42,6 +42,12 @@ def parse_args() -> argparse.Namespace:
         help="Target pure Chinese characters per section module (default: 4200).",
     )
     parser.add_argument(
+        "--press-profile",
+        choices=["academic", "cn-press"],
+        default="academic",
+        help="Default proofreading profile stored in 02_master_outline.json (default: academic).",
+    )
+    parser.add_argument(
         "--no-git",
         action="store_true",
         help="Skip initializing a Git repository in the target directory.",
@@ -93,6 +99,7 @@ def main() -> int:
     # 2. Copy black-box helper scripts into project scripts/ so workflows are self-contained
     for helper_name in (
         "audit_chinese_prose.py",
+        "press_proofread.py",
         "verify_section.py",
         "book_status.py",
         "compile_book.py",
@@ -159,6 +166,7 @@ def main() -> int:
             "book_title": args.title,
             "subtitle": args.subtitle,
             "target_total_cn_chars": args.target_chars,
+            "press_profile": args.press_profile,
             "recommended_section_count": recommended_sections,
             "volumes": [
                 {
@@ -208,6 +216,7 @@ def main() -> int:
     summary = {
         "workspace": str(target),
         "title": args.title,
+        "press_profile": args.press_profile,
         "target_total_cn_chars": args.target_chars,
         "section_target_cn_chars": args.section_chars,
         "recommended_sections": recommended_sections,
@@ -217,6 +226,7 @@ def main() -> int:
             "architecture/01_concept_dictionary.json",
             "architecture/02_master_outline.json",
             "scripts/audit_chinese_prose.py",
+            "scripts/press_proofread.py",
             "scripts/verify_section.py",
             "scripts/book_status.py",
             "scripts/compile_book.py",

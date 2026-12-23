@@ -278,8 +278,9 @@ await pipeline(pending, produce_one_section)
    - 跨卷、跨章是否存在案例重复消费（例如同一历史事件在第三章和第八章被重复当主案例讲述）？
    - 核心概念从导论到结语是否存在内涵漂移、同义轮换或铺垫断层？
    - 可选批量运行 `python3 scripts/audit_chinese_prose.py manuscript/ --workspace . --json`，扫描全书是否仍有跨章节残余的高频病灶或风格漂移。
+   - **出版级“三审三校”与跨章查重**：运行 `python3 scripts/press_proofread.py manuscript/ --workspace . --check-duplicates --out release/editorial_proofreading_report.md`（内地出版项目加 `--press-check`），排查政治安全风险、政策术语差错、近似段落、重复数据与重复 `[EV-...]` 案例。
    - 输出 `architecture/global_polish_plan.json`（仅列出需微调的小节 ID 与具体手术指令）。
-2. **靶向微创手术**：按清单逐节微调过渡段或替换重复副案例（若涉及系统性文气精修，转入下文第 4 节独立流水线），每改一节必须重新跑过 `verify_section.py`。
+2. **靶向微创手术**：按清单逐节微调过渡段或替换重复副案例（若涉及系统性文气精修，转入下文第 4 节独立流水线；涉及三审三校修订，转入第 5 节），每改一节必须重新跑过 `verify_section.py`。
 3. **一键编译发行**：运行 `python3 scripts/compile_book.py --formats md,docx,epub` 输出终稿与字数审计报告。
 
 ---
@@ -343,3 +344,26 @@ await pipeline(pending, produce_one_section)
    python3 scripts/verify_section.py manuscript/{sid}.md --section-id {sid} --min-prose-score 70
    ```
    确认零报错后，向作者交付终稿及 `release/{sid}_deai_compare_report.md`（若仍有 `【待确认】` 项，附在回复末尾等待裁定；不得把待补来源或猜测直接塞进正文）。
+
+---
+
+## 5. 出版社责任编辑“三审三校”与跨章查重专项流水线（Press Editorial Proofreading Workflow）
+
+本流程对应 [editorial_proofreading.md](./editorial_proofreading.md)，适用于拟交付出版社审读的专著、区域发展报告与政策研究著作（可单独执行某一维度，或执行五维全量审校）：
+
+1. **选择审校口径**：
+   - 一般学术专著：`--profile academic`（默认）
+   - 中国内地出版社/党政政策研究著作：`--press-check`（等同 `--profile cn-press`，或已在 `architecture/02_master_outline.json` 中预设 `"press_profile": "cn-press"`）
+2. **执行脚本扫描并导出标准审校报告**：
+   ```bash
+   # 单章/单文件综合审校
+   python3 scripts/press_proofread.py manuscript/{sid}.md --workspace . [--press-check] --out release/{sid}_editorial_report.md
+
+   # 全书五维审校 + 跨章重复内容检测（近似段落/重复数据/重复 [EV-...] 案例）
+   python3 scripts/press_proofread.py manuscript/ --workspace . [--press-check] --check-duplicates --out release/editorial_proofreading_report.md
+   ```
+3. **人工/责任编辑智能体复核与优先级处置**：
+   按 `政治安全（🔴高风险必清零）> AI 文体痕迹（定义泛滥/骑墙和稀泥/过渡套语扎堆）> 政策术语规范（官方全称与自定义词库）> 论证与对策四要素 > 文字数字与标点规范 > 跨章重复消解` 的顺序处理；对引文内出现的敏感词核查语境而不擅改一手原话。
+4. **回写后双重回归验证**：
+   修改完毕后重跑 `verify_section.py [--press-check]` 确认零报错，并在全书阶段重跑 `press_proofread.py manuscript/ --check-duplicates` 确认高重复项已消解后再执行 `compile_book.py`。
+

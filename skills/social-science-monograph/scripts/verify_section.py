@@ -12,6 +12,7 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 import audit_chinese_prose  # noqa: E402
+import press_proofread  # noqa: E402
 
 DEFAULT_FORBIDDEN_PHRASES = list(
     dict.fromkeys(
@@ -37,7 +38,7 @@ def load_json(path: Path) -> dict:
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Verify pure CJK character count, anti-AI cliches, prose density, prose score, and concept alignment."
+        description="Verify pure CJK character count, anti-AI cliches, prose density, prose score, editorial checks, and concept alignment."
     )
     parser.add_argument("markdown_file", help="Path to the drafted section Markdown file.")
     parser.add_argument(
@@ -67,6 +68,11 @@ def parse_args() -> argparse.Namespace:
         type=int,
         default=70,
         help="Minimum Chinese prose de-AI score required (0 disables score hard-gate; default: 70).",
+    )
+    parser.add_argument(
+        "--press-check",
+        action="store_true",
+        help="Activate strict Mainland publishing-house '三审三校' checks (cn-press profile).",
     )
     parser.add_argument(
         "--allow-unverified",
@@ -260,6 +266,38 @@ def main() -> int:
     elif unverified_hits:
         warnings.append(f"存在 {len(unverified_hits)} 处待核查标记，终审前必须清零。")
 
+    # 5b. Publishing-house editorial proofreading ("三审三校")
+    press_profile = "cn-press" if (args.press_check or outline.get("press_profile") == "cn-press") else "academic"
+    press_res = press_proofread.proofread_text(
+        text,
+        filename=md_path.name,
+        workspace=workspace,
+        profile=press_profile,
+        section_meta=section_meta,
+    )
+    p_dims = press_res["dimensions"]
+    for item in p_dims["political_safety"]:
+        if item["risk"] == "high" and not item["in_quote"]:
+            errors.append(
+                f"出版合规高风险（{press_profile}）L{item['line']}: '{item['match']}' → 建议 '{item['suggestion']}'（{item['note']}）"
+            )
+        else:
+            warnings.append(
+                f"出版合规提示（{item['risk_badge']}/{press_profile}）L{item['line']}: '{item['match']}' → 建议 '{item['suggestion']}'"
+            )
+    for item in p_dims["terminology_norms"]:
+        msg = f"政策术语规范 L{item['line']}: '{item['match']}' → 规范表述 '{item['canonical']}'（{item['note']}）"
+        if press_profile == "cn-press":
+            errors.append(msg)
+        else:
+            warnings.append(msg)
+    for item in p_dims["ai_monograph_traces"]:
+        warnings.append(f"专著级 AI 痕迹（{item['label']}）L{item['line']}: {item['suggestion']}")
+    for item in p_dims["logic_and_structure"]:
+        warnings.append(f"论证/体例提示（{item['label']}）L{item['line']}: {item['suggestion']}")
+    for item in p_dims["orthography_and_punctuation"]:
+        warnings.append(f"文字/标点规范（{item['label']}）L{item['line']}: '{item['match']}' — {item['suggestion']}")
+
     passed = len(errors) == 0
 
     # Optional atomic state update
@@ -292,6 +330,12 @@ def main() -> int:
         "x_tier_protected_notes": prose_audit["x_tier_protected_notes"],
     }
 
+    press_summary = {
+        "profile": press_profile,
+        "assessment": press_res["assessment"],
+        "counts": press_res["counts"],
+    }
+
     result = {
         "pass": passed,
         "section_id": section_id,
@@ -305,6 +349,7 @@ def main() -> int:
         "errors": errors,
         "warnings": warnings,
         "prose_audit": prose_summary,
+        "press_proofreading": press_summary,
     }
 
     if args.json:
@@ -314,6 +359,7 @@ def main() -> int:
         print(
             f"[{status_tag}] {section_id} | 纯汉字: {cjk_count}/{min_chars} | "
             f"文气分: {prose_audit['score']}/{args.min_prose_score} | "
+            f"三审口径: {press_profile} ({press_res['assessment']['political_safety_status']}) | "
             f"列表/小标题率: {list_ratio:.1%} | 段落数: {len(prose_paragraphs)}"
         )
         for e in errors:

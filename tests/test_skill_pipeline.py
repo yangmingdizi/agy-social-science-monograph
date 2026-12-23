@@ -153,7 +153,7 @@ class TestSkillPipeline(unittest.TestCase):
         plugin_path = REPO_ROOT / "plugin.json"
         self.assertTrue(plugin_path.exists(), "Missing plugin.json")
         plugin = json.loads(plugin_path.read_text(encoding="utf-8"))
-        self.assertEqual(plugin.get("version"), "1.1.0", f"Expected version 1.1.0, got {plugin.get('version')}")
+        self.assertEqual(plugin.get("version"), "1.2.0", f"Expected version 1.2.0, got {plugin.get('version')}")
 
         for schema_name in ("concept_dictionary.schema.json", "master_outline.schema.json"):
             schema_path = RESOURCES_DIR / schema_name
@@ -227,6 +227,7 @@ class TestSkillPipeline(unittest.TestCase):
                 "architecture/01_concept_dictionary.json",
                 "architecture/02_master_outline.json",
                 "scripts/audit_chinese_prose.py",
+                "scripts/press_proofread.py",
                 "scripts/verify_section.py",
                 "scripts/book_status.py",
                 "scripts/compile_book.py",
@@ -473,6 +474,103 @@ class TestSkillPipeline(unittest.TestCase):
             report_data = json.loads(comp_report.read_text(encoding="utf-8"))
             self.assertEqual(report_data.get("sections_compiled"), 1)
             self.assertGreaterEqual(report_data.get("body_pure_cjk_chars", 0), 4300)
+
+    def test_10_press_proofread_five_dimensions_and_profiles(self):
+        press_script = SCRIPTS_DIR / "press_proofread.py"
+        verify_script = SCRIPTS_DIR / "verify_section.py"
+        init_script = SCRIPTS_DIR / "init_book_project.py"
+        self.assertTrue(press_script.exists(), "Missing press_proofread.py")
+
+        sample = """# 第五章 政策建议与治理转型
+
+本文认为习思想与台湾政府的做法均值得探讨，且部分县市面对上访与威权体制标签存在压力。
+
+能源转型是指旧路径的退出。数字治理是指平台化的考核。地方债务是指隐性负债。不同学者的主张各有其合理性，由此可见需要辩证看待。由此可见改革任重道远。由此可见制度约束很强。
+
+我们需要推动中国特色现代化与新型质态生产力，制定双碳战略，并在财政、人事、和考核上达成百分之35的效率提升。针对基层摩擦，必须加强顶层设计。
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            ws = tmp_dir / "ws"
+            run_py(init_script, ["--target", str(ws), "--title", "政策专著", "--press-profile", "academic", "--no-git"])
+            bad_doc = ws / "manuscript" / "ch05_policy.md"
+            bad_doc.write_text(sample, encoding="utf-8")
+
+            # 1. Academic profile: high-risk + terminology + AI traces + policy slogan + ortho caught; medium terms NOT flagged
+            acad_res = run_py(press_script, [str(bad_doc), "--workspace", str(ws), "--profile", "academic", "--json"])
+            self.assertEqual(acad_res.returncode, 0, acad_res.stderr)
+            acad = json.loads(acad_res.stdout)
+            pol_matches = {x["match"] for x in acad["dimensions"]["political_safety"]}
+            self.assertIn("习思想", pol_matches)
+            self.assertIn("台湾政府", pol_matches)
+            self.assertNotIn("上访", pol_matches)
+            self.assertNotIn("威权体制", pol_matches)
+
+            term_matches = {x["match"] for x in acad["dimensions"]["terminology_norms"]}
+            for bad_term in ("中国特色现代化", "新型质态生产力", "双碳战略"):
+                self.assertIn(bad_term, term_matches, f"Missing terminology hit {bad_term}: {term_matches}")
+
+            ai_types = {x["type"] for x in acad["dimensions"]["ai_monograph_traces"]}
+            for t in ("definition_flood", "fence_sitting", "transition_cliche_cluster"):
+                self.assertIn(t, ai_types, f"Missing AI monograph trace {t}: {ai_types}")
+
+            logic_types = {x["type"] for x in acad["dimensions"]["logic_and_structure"]}
+            self.assertIn("empty_policy_slogan", logic_types)
+
+            ortho_types = {x["type"] for x in acad["dimensions"]["orthography_and_punctuation"]}
+            self.assertIn("pause_before_conjunction", ortho_types)
+            self.assertIn("stat_percent_format", ortho_types)
+
+            # 2. cn-press profile (--press-check) enables medium-risk findings & markdown report template
+            press_res = run_py(press_script, [str(bad_doc), "--workspace", str(ws), "--press-check", "--json"])
+            self.assertEqual(press_res.returncode, 0, press_res.stderr)
+            press_data = json.loads(press_res.stdout)
+            press_pol = {x["match"] for x in press_data["dimensions"]["political_safety"]}
+            self.assertIn("上访", press_pol)
+            self.assertIn("威权体制", press_pol)
+
+            report_out = tmp_dir / "editorial_report.md"
+            md_res = run_py(press_script, [str(bad_doc), "--workspace", str(ws), "--press-check", "--out", str(report_out)])
+            self.assertEqual(md_res.returncode, 0, md_res.stderr)
+            report_text = report_out.read_text(encoding="utf-8")
+            for marker in ("【出版风险评估】", "【问题统计】", "【优先处理项】", "【总体评价】"):
+                self.assertIn(marker, report_text)
+
+            # 3. verify_section.py --press-check fails bad_doc, while human_rigorous_socsci.md passes cleanly
+            vf_bad = run_py(verify_script, [str(bad_doc), "--workspace", str(ws), "--min-chars", "50", "--press-check", "--json"])
+            self.assertEqual(vf_bad.returncode, 1)
+            vf_bad_json = json.loads(vf_bad.stdout)
+            self.assertIn("press_proofreading", vf_bad_json)
+            self.assertFalse(vf_bad_json["pass"])
+
+            human_dst = ws / "manuscript" / "intro_sec01.md"
+            shutil.copyfile(HUMAN_FIXTURE, human_dst)
+            vf_ok = run_py(verify_script, [str(human_dst), "--workspace", str(ws), "--section-id", "intro_sec01", "--press-check", "--json"])
+            self.assertEqual(vf_ok.returncode, 0, f"human fixture failed --press-check: {vf_ok.stdout}")
+            self.assertIn("press_proofreading", json.loads(vf_ok.stdout))
+
+    def test_11_cross_chapter_duplicate_detection(self):
+        press_script = SCRIPTS_DIR / "press_proofread.py"
+        shared_para = (
+            "在财政分权与属地问责的双重约束之下，县乡政府在常规年度往往优先把有限资源投入能够迅速形成可见度并便于向上汇报的项目之中，"
+            "而将周期漫长、外部性强且难以即时量化的基础制度建设推迟到下一任期。这种跨期激励扭曲在样本地区呈现出高度稳定的结构性特征。"
+        )
+        ch1 = f"# 第一章 历史背景\n\n{shared_para}\n\n2022年统计显示地方专项债覆盖率达到42.8%，相关机制详见案例档案 [EV-201]。\n"
+        ch2 = f"# 第二章 制度演化\n\n{shared_para}\n\n另一份复核记录同样提到覆盖率为42.8%，并再次引用了同一个核心案例 [EV-201]。\n"
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ms_dir = Path(tmp) / "manuscript"
+            ms_dir.mkdir()
+            (ms_dir / "ch01_sec01.md").write_text(ch1, encoding="utf-8")
+            (ms_dir / "ch02_sec01.md").write_text(ch2, encoding="utf-8")
+
+            res = run_py(press_script, [str(ms_dir), "--check-duplicates", "--json"])
+            self.assertEqual(res.returncode, 0, res.stderr)
+            data = json.loads(res.stdout)
+            dups = data.get("duplicates", {})
+            self.assertGreaterEqual(dups["summary"]["near_duplicate_paragraphs"], 1)
+            self.assertTrue(any(d["token"] == "42.8%" for d in dups["repeated_data_claims"]))
+            self.assertTrue(any(c["evidence_id"] == "EV-201" for c in dups["repeated_cases"]))
 
 
 if __name__ == "__main__":

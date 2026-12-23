@@ -11,6 +11,12 @@
       "minimum": 30000,
       "default": 200000
     },
+    "press_profile": {
+      "type": "string",
+      "enum": ["academic", "cn-press"],
+      "default": "academic",
+      "description": "Proofreading compliance profile: academic (default) or cn-press (strict Mainland publishing rules)."
+    },
     "volumes": {
       "type": "array",
       "items": {
