@@ -280,5 +280,8 @@
 
 - 自动修直引号（豁免代码块与引用块）：`python3 scripts/audit_chinese_prose.py manuscript/{sid}.md --fix-quotes`
 - 分级检测 + 语义层候选抽取：`python3 scripts/audit_chinese_prose.py manuscript/{sid}.md --workspace . --candidates --json`
+  - **`B05` 整句引用窗口与收紧正则**：无源模糊归因扫描整句（含句末标点后紧跟 `[EV-...]`/`[^1]` 的 16 字延展区，不跨段），并移除过于宽泛的中文括号逗号正则，避免把 `（例如，在东部与西部地区）` 误判为文献引证。
+  - **`B07` 破折号与省略号断句**：`CLAUSE_SPLIT_RE` 已纳入 `——`、`—` 与 `……`，避免把破折号或省略号分隔的正常分句误并成 `> 55` 字无标点长链。
 - 改前改后信息守恒对比：`python3 scripts/audit_chinese_prose.py before.md --compare after.md --out diff_report.md`
-- 小节综合准入校验（默认 `--min-prose-score 70`，`0` 关闭）：`python3 scripts/verify_section.py manuscript/{sid}.md --section-id {sid} --json`
+  - 除阿拉伯数字、年份、百分比与引用外，已新增**中文数量词**（如 `十七个`/`六成`/`百分之九十八`）硬核对与**认识论限定词漂移提醒**（`qualifier_drift_warn`：追踪 `可能/或许/未必/部分/并非全部/仅在/至少/超过/不超过/尚未/据称/正在/计划` 等，警示 Reviewer #2 复核是否将不确定论断擅自升级，避免引用年份与正文年份双重计数）。
+- 小节综合准入校验（默认 `--min-prose-score 70`，`0` 关闭；`--min-chars 0` 关闭短片段字数下限）：`python3 scripts/verify_section.py manuscript/{sid}.md --section-id {sid} --json`

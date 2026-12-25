@@ -30,13 +30,19 @@ Turns Antigravity (`agy` CLI, App, Web, and IDE) into an academic and publishing
 
 ## End-to-End Execution Protocol
 
-### Phase 0: Workspace Scaffolding
-Initializes `GEMINI.md`, JSON schemas, `audit_chinese_prose.py`, `press_proofread.py`, `verify_section.py`, `book_status.py`, `compile_book.py`, and Git repo (`--press-profile cn-press` for Mainland publishing compliance):
+### Phase 0: Workspace Scaffolding & Upgrade
+Initializes `GEMINI.md`, JSON schemas, self-contained `architecture/references/` and `architecture/terminology_presets/`, `evidence/vol0_evidence.md` (from `evidence_template.md`), all 7 scripts (`md_utils.py`, `validate_architecture.py`, `audit_chinese_prose.py`, `press_proofread.py`, `verify_section.py`, `book_status.py`, `compile_book.py`), and a Git repo (`--press-profile cn-press` for Mainland publishing; `--terminology-presets` to customize active presets):
 
 ```bash
 python3 <SKILL_DIR>/scripts/init_book_project.py \
   --target <BOOK_DIR> --title "<暂定书名>" --subtitle "<暂定副标题>" \
   --target-chars 200000 --section-chars 4200 --press-profile academic
+```
+
+To refresh scripts, schemas, `architecture/references/`, and `architecture/terminology_presets/` in an existing workspace **without** touching `GEMINI.md`, `architecture/00–02*`, `evidence/`, or `manuscript/`, run:
+
+```bash
+python3 <SKILL_DIR>/scripts/init_book_project.py --target <BOOK_DIR> --upgrade
 ```
 
 > *Optional Style Anchor*: Save a 3,000–5,000 char author sample to `architecture/style_anchor.md` (overrides defaults such as the em-dash budget).
@@ -47,35 +53,35 @@ python3 <SKILL_DIR>/scripts/init_book_project.py \
 3. **Lock Axioms & Concept Dictionary**: Write `architecture/00_core_thesis.md` and `architecture/01_concept_dictionary.json` (`concept_dictionary.schema.json`). Pause for sign-off unless in `/goal` mode.
 
 ### Phase 2: 50-Section Master State-Machine Blueprint
-Populate `architecture/02_master_outline.json` (`master_outline.schema.json`): **Introduction + 3–4 Volumes (10–12 Chapters × 4 Sections) + Epilogue ≈ 48–50 sections** (`target_cn_chars: 4200`). Each entry specifies non-overlapping `core_mechanism`, `opening_paradox`, `dialogue_theories`, `key_concepts`, `required_evidence_ids`, `bridge_from_prev`, `bridge_to_next`, and `"status": "pending"`. Commit blueprint to Git.
+Populate `architecture/02_master_outline.json` (`master_outline.schema.json`, optionally setting `press_profile` and `terminology_presets`): **Introduction + 3–4 Volumes (10–12 Chapters × 4 Sections) + Epilogue ≈ 48–50 sections** (`target_cn_chars: 4200`). Each entry specifies non-overlapping `core_mechanism`, `opening_paradox`, `dialogue_theories`, `key_concepts`, `required_evidence_ids`, `bridge_from_prev`, `bridge_to_next`, and `"status": "pending"`. Validate via `python3 scripts/validate_architecture.py --workspace . --phase 2 --json` and commit the blueprint to Git.
 
 ### Phase 3: Parallel Verified Evidence Bank
-Populate `evidence/vol*_evidence.md` via parallel research subagents (or `/swarm`) plus an independent fact-checking verifier (**Section 1** of [orchestration_templates.md](./references/orchestration_templates.md)) so writers never hallucinate sources. Commit verified evidence.
+Populate `evidence/vol*_evidence.md` (following `resources/evidence_template.md` structured `[EV-...]` metadata: `citation`, `type`, `sections`, >=150 CJK chars of verifiable detail) via parallel research subagents (or `/swarm`) plus an independent fact-checking verifier (**Section 1** of [orchestration_templates.md](./references/orchestration_templates.md)). Run `python3 scripts/validate_architecture.py --workspace . --phase 3 --require-evidence --json` before drafting, then commit verified evidence.
 
 ### Phase 4: Quota-Resilient Section Production Loop (The 200k Engine)
 Read **Section 2** of [orchestration_templates.md](./references/orchestration_templates.md), [peer_review_rubric.md](./references/peer_review_rubric.md), [chinese_prose_craft.md](./references/chinese_prose_craft.md), and [editorial_proofreading.md](./references/editorial_proofreading.md).
 
-For **each incomplete section** (`status != "done"` in `order` sequence):
-1. **Isolated Clean-Context Drafting**: Spawn a fresh subagent (or `/run-workflow` stage) fed **only** `GEMINI.md`, `00_core_thesis.md`, `01_concept_dictionary.json`, `architecture/summaries/{prev_id}_summary.md`, current section JSON card, volume `evidence/vol*_evidence.md`, optional `style_anchor.md`, and [chinese_prose_craft.md](./references/chinese_prose_craft.md). Write `manuscript/{section_id}.md` (`>= 4,200` pure CJK chars).
+Sequentially for **each incomplete section** (`status != "done"` in `order` sequence):
+1. **Isolated Clean-Context Drafting**: Spawn a fresh subagent (or `/run-workflow` stage) fed **only** `GEMINI.md`, `00_core_thesis.md`, `01_concept_dictionary.json`, `architecture/summaries/{prev_id}_summary.md`, current section JSON card, volume `evidence/vol*_evidence.md`, optional `style_anchor.md`, and `architecture/references/chinese_prose_craft.md` (fallback: [chinese_prose_craft.md](./references/chinese_prose_craft.md)). Write `manuscript/{section_id}.md` (`>= 4,200` pure CJK chars).
 2. **Typography Fix, Prose Audit, Press Check & Hard-Gate**:
    ```bash
    python3 scripts/audit_chinese_prose.py manuscript/<section_id>.md --fix-quotes
    python3 scripts/audit_chinese_prose.py manuscript/<section_id>.md --candidates --json
-   python3 scripts/verify_section.py manuscript/<section_id>.md --section-id <section_id> --min-prose-score 70 [--press-check] --json
+   python3 scripts/verify_section.py manuscript/<section_id>.md --section-id <section_id> --min-prose-score 70 [--press-check] [--require-evidence] --json
    ```
-   Enforces CJK count, masked Tier A clichés, list ratio (`<= 5%`), bold-lead lists (`0`), vague attributions (`0`), straight CJK quotes (`<= 3`), concept consistency, `[待核查]` tags, prose score (`>= 70`; `0` disables), and `press_proofread.py` safety/terminology checks (`cn-press` via `--press-check` or `press_profile`).
-3. **Reviewer #2 3-Layer Audit & Information-Conserving Rewrite**: Pass draft + `--candidates --json` summary to an independent Critic scoring against [peer_review_rubric.md](./references/peer_review_rubric.md) (script findings + 4 closed-label semantic checks + POS/inference audit + X-tier safeguards). If failed or any dimension `< 8/10`, run surgical, **information-conserving** rewrites (up to 3 rounds).
-4. **Atomic Checkpoint**: Write 250–350 CJK char causal summary to `architecture/summaries/<section_id>_summary.md`, run `verify_section.py ... --mark-done`, and `git commit`. *After quota resets, `agy -c` + `/social-science-monograph 继续` resumes at the next pending section.*
+   Enforces CJK count (`--min-chars 0` disables for short snippets), masked Tier A clichés and `forbidden_synonyms`, `[EV-...]` bank cross-check, list ratio (`<= 5%`), bold-lead lists (`0`), sentence-window vague attributions (`0`), straight CJK quotes (`<= 3`), prose score (`>= 70`; `0` disables), and `press_proofread.py` checks (`cn-press` via `--press-check` or `press_profile`).
+3. **Reviewer #2 3-Layer Audit & Information-Conserving Rewrite**: Pass draft + `--candidates --json` summary to an independent Critic scoring against [peer_review_rubric.md](./references/peer_review_rubric.md). If failed or any dimension `< 8/10`, back up the draft, run surgical **information-conserving** rewrites (up to 3 rounds), and run `--compare` after each rewrite to track numeric, Chinese-numeral, citation, and `qualifier_drift_warn` checks. If still failing after 3 rounds, run `verify_section.py ... --mark-failed`, save failure JSON under `architecture/reviews/`, and halt/escalate without committing.
+4. **Atomic Checkpoint (Only on Pass)**: Write 250–350 CJK char causal summary to `architecture/summaries/<section_id>_summary.md`, run `verify_section.py ... --mark-done`, and `git commit`. *After quota resets, `agy -c` + `/social-science-monograph 继续` resumes at the next pending section.*
 
 ### Phase 5: Global Unification, Editorial Proofreading (`三审三校`) & Compilation
-- **Path C De-AI Polish** (**Section 4** of [orchestration_templates.md](./references/orchestration_templates.md)): scan with `audit_chinese_prose.py --candidates --json` → closed-label/POS review (`【待确认】` vs safe edits, honoring X-tier) → minimal rewrite + `--fix-quotes` → `audit_chinese_prose.py <before> --compare <after> --out release/polish_report.md` + `verify_section.py`.
+- **Path C De-AI Polish** (**Section 4** of [orchestration_templates.md](./references/orchestration_templates.md)): scan with `audit_chinese_prose.py --candidates --json` → closed-label/POS review (`【待确认】` vs safe edits, honoring X-tier) → minimal rewrite + `--fix-quotes` → `audit_chinese_prose.py <before> --compare <after> --out release/polish_report.md` + `verify_section.py` (`--min-chars 0` for non-section excerpts).
 - **Path C Press Proofreading & Cross-Chapter Duplicate Check** (**Section 5** of [orchestration_templates.md](./references/orchestration_templates.md) & [editorial_proofreading.md](./references/editorial_proofreading.md)):
   ```bash
-  python3 scripts/press_proofread.py manuscript/ --workspace . [--press-check] --check-duplicates --out release/editorial_proofreading_report.md
+  python3 scripts/press_proofread.py manuscript/ --workspace . [--press-check] [--presets general_cn_policy,law_and_governance] [--max-hits 0] --check-duplicates --out release/editorial_proofreading_report.md
   ```
-  Audits political safety (`🔴/🟡/💡`), monograph AI traces (definition flood, fence-sitting, transition clusters), policy terminology (`custom_terminology.json`), policy-recommendation feasibility/epilogue limits, orthography/numerals, and cross-chapter duplicates (paragraphs, data, `[EV-...]` cases).
-- **Global Unification & Compilation** (once all sections are `"done"`): Chief Editor reviews all `architecture/summaries/*_summary.md` (**Section 3** of [orchestration_templates.md](./references/orchestration_templates.md)), re-verifies touched sections, then compiles:
+  Audits political safety (`🔴/🟡/💡`, high-risk hits never truncated), monograph AI traces, modular `terminology_presets/` + `custom_terminology.json` (with `disabled_patterns` and cross-chapter acronym expansion tracking), policy-recommendation feasibility/epilogue limits, orthography/numerals, and cross-chapter duplicates.
+- **Global Unification & Compilation** (once all sections are `"done"`): run `python3 scripts/validate_architecture.py --workspace . --phase all --require-evidence --json`, have Chief Editor review all `architecture/summaries/*_summary.md` (**Section 3** of [orchestration_templates.md](./references/orchestration_templates.md)), re-verify touched sections, then compile:
   ```bash
-  python3 scripts/compile_book.py --formats md,docx,epub
+  python3 scripts/compile_book.py --ev-mode footnote --cited-only --formats md,docx,epub [--reference-doc style.docx] [--strict-export]
   ```
-  Outputs `release/book_full.md` (metadata, TOC, chapters, Concept Index, Consolidated Bibliography), `release/compilation_report.json`, and optional `.docx`/`.epub` via Pandoc.
+  Outputs `release/book_full.md` (metadata, TOC, shifted headings, `--ev-mode keep|footnote|strip`, Concept Index, Consolidated Bibliography), `release/compilation_report.json`, and optional `.docx`/`.epub` via Pandoc (`lang=zh-CN`).

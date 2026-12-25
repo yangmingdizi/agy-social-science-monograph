@@ -3,6 +3,7 @@
 
 import ast
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -20,6 +21,16 @@ FIXTURES_DIR = Path(__file__).resolve().parent / "fixtures"
 
 AI_FIXTURE = FIXTURES_DIR / "ai_heavy_socsci.md"
 HUMAN_FIXTURE = FIXTURES_DIR / "human_rigorous_socsci.md"
+
+ALL_SCRIPTS = (
+    "md_utils.py",
+    "validate_architecture.py",
+    "audit_chinese_prose.py",
+    "press_proofread.py",
+    "verify_section.py",
+    "book_status.py",
+    "compile_book.py",
+)
 
 EXPECTED_REPO_URLS = [
     "https://github.com/ditingdapeng/ThinkingLearning/tree/main/chinese-pos-expression-audit",
@@ -153,7 +164,19 @@ class TestSkillPipeline(unittest.TestCase):
         plugin_path = REPO_ROOT / "plugin.json"
         self.assertTrue(plugin_path.exists(), "Missing plugin.json")
         plugin = json.loads(plugin_path.read_text(encoding="utf-8"))
-        self.assertEqual(plugin.get("version"), "1.2.0", f"Expected version 1.2.0, got {plugin.get('version')}")
+        ver = plugin.get("version", "")
+        self.assertRegex(ver, r"^\d+\.\d+\.\d+$", f"plugin.json version is not valid SemVer: {ver!r}")
+        self.assertGreaterEqual(
+            tuple(map(int, ver.split("."))),
+            (1, 3, 0),
+            f"Expected plugin.json version >= 1.3.0, got {ver}",
+        )
+        readme_text = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
+        changelog_path = REPO_ROOT / "CHANGELOG.md"
+        self.assertTrue(changelog_path.exists(), "Missing CHANGELOG.md")
+        changelog_text = changelog_path.read_text(encoding="utf-8")
+        self.assertIn(ver, readme_text, f"Version {ver} missing from README.md")
+        self.assertIn(ver, changelog_text, f"Version {ver} missing from CHANGELOG.md")
 
         for schema_name in ("concept_dictionary.schema.json", "master_outline.schema.json"):
             schema_path = RESOURCES_DIR / schema_name
@@ -226,16 +249,25 @@ class TestSkillPipeline(unittest.TestCase):
                 "architecture/00_core_thesis.md",
                 "architecture/01_concept_dictionary.json",
                 "architecture/02_master_outline.json",
-                "scripts/audit_chinese_prose.py",
-                "scripts/press_proofread.py",
-                "scripts/verify_section.py",
-                "scripts/book_status.py",
-                "scripts/compile_book.py",
+                "evidence/vol0_evidence.md",
+                *(f"scripts/{name}" for name in ALL_SCRIPTS),
+                *(f"architecture/schemas/{p.name}" for p in sorted(RESOURCES_DIR.glob("*.schema.json"))),
+                *(f"architecture/references/{p.name}" for p in sorted(REFERENCES_DIR.glob("*.md"))),
+                *(
+                    f"architecture/terminology_presets/{p.name}"
+                    for p in sorted((RESOURCES_DIR / "terminology_presets").glob("*.json"))
+                ),
             ]
+            installed = summary.get("installed_files", [])
             for rel in expected_files:
                 self.assertTrue((ws / rel).exists(), f"Scaffold missing {rel}")
-                self.assertIn(rel, summary.get("installed_files", []), f"installed_files missing {rel}")
+                self.assertIn(rel, installed, f"installed_files missing {rel}")
 
+            self.assertTrue(list((ws / "architecture" / "references").glob("*.md")), "No references scaffolded")
+            self.assertTrue(
+                list((ws / "architecture" / "terminology_presets").glob("*.json")),
+                "No terminology presets scaffolded",
+            )
             self.assertFalse(
                 (ws / "architecture" / "style_anchor.md").exists(),
                 "init_book_project.py must NOT create a dummy architecture/style_anchor.md",
@@ -549,6 +581,15 @@ class TestSkillPipeline(unittest.TestCase):
             self.assertEqual(vf_ok.returncode, 0, f"human fixture failed --press-check: {vf_ok.stdout}")
             self.assertIn("press_proofreading", json.loads(vf_ok.stdout))
 
+            human_press = run_py(press_script, [str(human_dst), "--workspace", str(ws), "--press-check", "--json"])
+            self.assertEqual(human_press.returncode, 0, human_press.stderr)
+            human_press_data = json.loads(human_press.stdout)
+            self.assertEqual(
+                sum(human_press_data["counts"].values()),
+                0,
+                f"Expected zero press_proofread findings on human fixture, got: {human_press_data['counts']} / {human_press_data['dimensions']}",
+            )
+
     def test_11_cross_chapter_duplicate_detection(self):
         press_script = SCRIPTS_DIR / "press_proofread.py"
         shared_para = (
@@ -571,6 +612,598 @@ class TestSkillPipeline(unittest.TestCase):
             self.assertGreaterEqual(dups["summary"]["near_duplicate_paragraphs"], 1)
             self.assertTrue(any(d["token"] == "42.8%" for d in dups["repeated_data_claims"]))
             self.assertTrue(any(c["evidence_id"] == "EV-201" for c in dups["repeated_cases"]))
+
+    def test_12_press_proofread_multifile_counts_and_no_stopiteration(self):
+        press_script = SCRIPTS_DIR / "press_proofread.py"
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            ms_dir = tmp_dir / "manuscript"
+            ms_dir.mkdir()
+            (ms_dir / "ch01.md").write_text("上访 " * 16 + "。\n", encoding="utf-8")
+            (ms_dir / "ch02.md").write_text("习思想在本文中出现。\n", encoding="utf-8")
+
+            res = run_py(press_script, [str(ms_dir), "--press-check", "--json"])
+            self.assertEqual(res.returncode, 0, f"press_proofread.py failed: {res.stderr}\n{res.stdout}")
+            data = json.loads(res.stdout)
+            self.assertEqual(data["counts"]["political_safety"], 17, f"Unexpected counts: {data['counts']}")
+            self.assertEqual(data["assessment"]["high_risk_unquoted"], 1, f"Unexpected assessment: {data['assessment']}")
+            pol_items = data["dimensions"]["political_safety"]
+            self.assertTrue(pol_items, "political_safety list should not be empty")
+            self.assertEqual(pol_items[0]["match"], "习思想", f"High-risk item not sorted first: {pol_items[:3]}")
+            self.assertTrue(data["truncated"]["political_safety"], f"Expected truncated=True: {data['truncated']}")
+
+            report_out = tmp_dir / "multi_report.md"
+            md_res = run_py(press_script, [str(ms_dir), "--press-check", "--out", str(report_out)])
+            self.assertEqual(md_res.returncode, 0, f"press_proofread.py --out crashed: {md_res.stderr}\n{md_res.stdout}")
+            report_text = report_out.read_text(encoding="utf-8")
+            self.assertIn("习思想", report_text)
+            self.assertIn("展示前", report_text)
+            self.assertIn("--max-hits 0", report_text)
+
+    def test_13_b05_sentence_window_and_citation_precision(self):
+        audit_script = SCRIPTS_DIR / "audit_chinese_prose.py"
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+
+            cited = tmp_dir / "cited.md"
+            cited.write_text(
+                "研究表明，在财政分权与属地问责并存的县域治理结构之中，基层往往优先满足可量化考核指标（周雪光，2017）。\n",
+                encoding="utf-8",
+            )
+            r_cited = run_py(audit_script, [str(cited), "--json"])
+            self.assertEqual(r_cited.returncode, 0, r_cited.stderr)
+            d_cited = json.loads(r_cited.stdout)
+            b05_key = next(k for k in d_cited["tier_b_style_hits"] if k.startswith("B05_"))
+            self.assertEqual(d_cited["tier_b_style_hits"][b05_key]["count"], 0, d_cited["tier_b_style_hits"][b05_key])
+
+            uncited = tmp_dir / "uncited.md"
+            uncited.write_text(
+                "研究表明，这一现象（例如，在东部与西部地区）普遍存在。\n",
+                encoding="utf-8",
+            )
+            r_uncited = run_py(audit_script, [str(uncited), "--json"])
+            self.assertEqual(r_uncited.returncode, 0, r_uncited.stderr)
+            d_uncited = json.loads(r_uncited.stdout)
+            self.assertEqual(d_uncited["tier_b_style_hits"][b05_key]["count"], 1, d_uncited["tier_b_style_hits"][b05_key])
+
+            em_dash = tmp_dir / "em_dash_b07.md"
+            clause_a = "基层部门面对上级考核压力与日常巡查的繁杂任务往往会优先留存纸质的备查记录"
+            clause_b = "地方财政收支约束与项目资金的分配周期又进一步强化了基层的短期化避责倾向"
+            em_dash.write_text(f"{clause_a}——{clause_b}。\n", encoding="utf-8")
+            r_b07 = run_py(audit_script, [str(em_dash), "--json"])
+            self.assertEqual(r_b07.returncode, 0, r_b07.stderr)
+            d_b07 = json.loads(r_b07.stdout)
+            b07_key = next(k for k in d_b07["tier_b_style_hits"] if k.startswith("B07_"))
+            self.assertEqual(d_b07["tier_b_style_hits"][b07_key]["count"], 0, d_b07["tier_b_style_hits"][b07_key])
+
+            merged = tmp_dir / "merged_b07.md"
+            merged.write_text(f"{clause_a}以及{clause_b}。\n", encoding="utf-8")
+            r_merged = run_py(audit_script, [str(merged), "--json"])
+            self.assertEqual(r_merged.returncode, 0, r_merged.stderr)
+            d_merged = json.loads(r_merged.stdout)
+            self.assertGreaterEqual(d_merged["tier_b_style_hits"][b07_key]["count"], 1)
+
+    def test_14_press_proofread_precision_and_presets(self):
+        press_script = SCRIPTS_DIR / "press_proofread.py"
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = Path(tmp) / "ws"
+            (ws / "architecture").mkdir(parents=True)
+            ms_dir = ws / "manuscript"
+            ms_dir.mkdir(parents=True)
+
+            # 1. empty_policy_slogan catches non-agency phrases (全局/内部)
+            policy_doc = ms_dir / "ch05_policy.md"
+            policy_doc.write_text(
+                "# 第五章 政策建议\n\n"
+                "面向未来，必须加强顶层设计，统筹全局发展。同时深化体制改革，破解内部矛盾。\n",
+                encoding="utf-8",
+            )
+            r_pol = run_py(press_script, [str(policy_doc), "--workspace", str(ws), "--json"])
+            self.assertEqual(r_pol.returncode, 0, r_pol.stderr)
+            d_pol = json.loads(r_pol.stdout)
+            logic_types = {x["type"] for x in d_pol["dimensions"]["logic_and_structure"]}
+            self.assertIn("empty_policy_slogan", logic_types, d_pol["dimensions"]["logic_and_structure"])
+
+            # 2. exempt_def_terms exempts concept introduced in first_introduced_in
+            concepts = {
+                "book_title": "测试书目",
+                "core_concepts": [
+                    {
+                        "id": "C01",
+                        "term": "防御性留痕均衡",
+                        "en_term": "Defensive Trace Equilibrium",
+                        "definition": "一种博弈均衡。",
+                        "analytical_level": "meso",
+                        "boundary_conditions": "县乡科层。",
+                        "forbidden_synonyms": [],
+                        "first_introduced_in": "ch01_sec01",
+                    }
+                ],
+            }
+            (ws / "architecture" / "01_concept_dictionary.json").write_text(
+                json.dumps(concepts, ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
+            ch01_sec01 = ms_dir / "ch01_sec01.md"
+            ch01_sec01.write_text(
+                "本文提出的防御性留痕均衡是指一种博弈均衡。另外A概念是指甲。另外B概念是指乙。\n",
+                encoding="utf-8",
+            )
+            r_def = run_py(press_script, [str(ch01_sec01), "--workspace", str(ws), "--json"])
+            self.assertEqual(r_def.returncode, 0, r_def.stderr)
+            d_def = json.loads(r_def.stdout)
+            ai_types = {x["type"] for x in d_def["dimensions"]["ai_monograph_traces"]}
+            self.assertNotIn("definition_flood", ai_types, d_def["dimensions"]["ai_monograph_traces"])
+
+            # 3. Cross-chapter acronym EOD模式 expanded in ch01, reused in ch02
+            eod_dir = Path(tmp) / "eod_ms"
+            eod_dir.mkdir()
+            (eod_dir / "ch01.md").write_text(
+                "本文探讨生态环境导向的开发（EOD）模式，即EOD模式的融资逻辑。\n",
+                encoding="utf-8",
+            )
+            (eod_dir / "ch02.md").write_text(
+                "在第二章案例中，EOD模式面临回报周期过长的制约。\n",
+                encoding="utf-8",
+            )
+            r_eod = run_py(press_script, [str(eod_dir), "--workspace", str(ws), "--json"])
+            self.assertEqual(r_eod.returncode, 0, r_eod.stderr)
+            d_eod = json.loads(r_eod.stdout)
+            eod_hits = [x for x in d_eod["dimensions"]["terminology_norms"] if "EOD" in x.get("match", "")]
+            self.assertEqual(eod_hits, [], f"Cross-chapter EOD模式 should not be flagged: {eod_hits}")
+
+            # 4. Direct quote immunity for 十四五规划 vs unquoted prose
+            q_doc = ms_dir / "quote_test.md"
+            q_doc.write_text("受访干部回忆：“我们当年推动了十四五规划的编制。”\n", encoding="utf-8")
+            r_q = run_py(press_script, [str(q_doc), "--workspace", str(ws), "--json"])
+            self.assertEqual(r_q.returncode, 0, r_q.stderr)
+            q_terms = {x["match"] for x in json.loads(r_q.stdout)["dimensions"]["terminology_norms"]}
+            self.assertNotIn("十四五规划", q_terms)
+
+            uq_doc = ms_dir / "unquoted_test.md"
+            uq_doc.write_text("本文讨论十四五规划的影响。\n", encoding="utf-8")
+            r_uq = run_py(press_script, [str(uq_doc), "--workspace", str(ws), "--json"])
+            self.assertEqual(r_uq.returncode, 0, r_uq.stderr)
+            uq_terms = {x["match"] for x in json.loads(r_uq.stdout)["dimensions"]["terminology_norms"]}
+            self.assertIn("十四五规划", uq_terms)
+
+            # 5. Long guillemet title is not flagged for missing_book_title_marks
+            law_doc = ms_dir / "law_title.md"
+            law_doc.write_text(
+                "国务院印发了《国务院办公厅关于深入贯彻落实中华人民共和国环境保护法实施细则的意见》。\n",
+                encoding="utf-8",
+            )
+            r_law = run_py(press_script, [str(law_doc), "--workspace", str(ws), "--json"])
+            self.assertEqual(r_law.returncode, 0, r_law.stderr)
+            law_ortho = {x["type"] for x in json.loads(r_law.stdout)["dimensions"]["orthography_and_punctuation"]}
+            self.assertNotIn("missing_book_title_marks", law_ortho)
+
+            # 6. --presets general_cn_policy flags 中国特色现代化 and ignores 氢气产业
+            preset_doc = ms_dir / "preset_test.md"
+            preset_doc.write_text("本文推动中国特色现代化与氢气产业的发展。\n", encoding="utf-8")
+            r_pre = run_py(
+                press_script,
+                [str(preset_doc), "--workspace", str(ws), "--presets", "general_cn_policy", "--json"],
+            )
+            self.assertEqual(r_pre.returncode, 0, r_pre.stderr)
+            pre_terms = {x["match"] for x in json.loads(r_pre.stdout)["dimensions"]["terminology_norms"]}
+            self.assertIn("中国特色现代化", pre_terms)
+            self.assertNotIn("氢气产业", pre_terms)
+
+    def test_15_verify_section_min_chars_zero_masking_ev_and_mark_failed(self):
+        init_script = SCRIPTS_DIR / "init_book_project.py"
+        verify_script = SCRIPTS_DIR / "verify_section.py"
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = Path(tmp) / "ws"
+            res = run_py(init_script, ["--target", str(ws), "--title", "核验测试", "--no-git"])
+            self.assertEqual(res.returncode, 0, res.stderr)
+
+            # Configure real concept with forbidden synonym and non-placeholder section metadata
+            concepts_path = ws / "architecture" / "01_concept_dictionary.json"
+            concepts = json.loads(concepts_path.read_text(encoding="utf-8"))
+            concepts["core_concepts"][0].update(
+                {
+                    "term": "防御性留痕均衡",
+                    "forbidden_synonyms": ["无效折腾"],
+                }
+            )
+            concepts_path.write_text(json.dumps(concepts, ensure_ascii=False, indent=2), encoding="utf-8")
+
+            outline_path = ws / "architecture" / "02_master_outline.json"
+            outline = json.loads(outline_path.read_text(encoding="utf-8"))
+            outline["sections"][0].update(
+                {
+                    "title": "经验反常与问题提出",
+                    "opening_paradox": "平台数字化改造后基层台账总量反而上升。",
+                    "key_concepts": ["防御性留痕均衡"],
+                    "required_evidence_ids": ["EV-001"],
+                }
+            )
+            outline_path.write_text(json.dumps(outline, ensure_ascii=False, indent=2), encoding="utf-8")
+
+            # 1. --min-chars 0 passes a clean ~50-CJK-char snippet
+            snippet = ws / "manuscript" / "snippet.md"
+            snippet.write_text(
+                "县级部门将考核结果与影像上传直接挂钩后，乡镇干部为了规避抽查风险而持续追加台账记录，最终形成防御性留痕均衡。\n",
+                encoding="utf-8",
+            )
+            r_zero = run_py(
+                verify_script,
+                [str(snippet), "--workspace", str(ws), "--min-chars", "0", "--json"],
+            )
+            self.assertEqual(r_zero.returncode, 0, f"--min-chars 0 failed: {r_zero.stdout}\n{r_zero.stderr}")
+            d_zero = json.loads(r_zero.stdout)
+            self.assertTrue(d_zero["pass"])
+            self.assertEqual(d_zero["min_required_chars"], 0)
+
+            # 2. forbidden_synonyms inside direct quotes or blockquotes do NOT error; bare prose DOES error
+            quoted_syn = ws / "manuscript" / "quoted_syn.md"
+            quoted_syn.write_text(
+                "受访村支书抱怨说：“这就是典型的无效折腾。”\n\n"
+                "> 档案记录写道：基层对所谓无效折腾反应强烈。\n\n"
+                "本文以防御性留痕均衡解释这一结果。\n",
+                encoding="utf-8",
+            )
+            r_qsyn = run_py(verify_script, [str(quoted_syn), "--workspace", str(ws), "--min-chars", "0", "--json"])
+            self.assertEqual(r_qsyn.returncode, 0, f"Quoted forbidden synonym wrongly failed: {r_qsyn.stdout}")
+
+            bare_syn = ws / "manuscript" / "bare_syn.md"
+            bare_syn.write_text("这一现象在县域内部构成了持续的无效折腾，反映了防御性留痕均衡。\n", encoding="utf-8")
+            r_bsyn = run_py(verify_script, [str(bare_syn), "--workspace", str(ws), "--min-chars", "0", "--json"])
+            self.assertEqual(r_bsyn.returncode, 1, f"Bare forbidden synonym should fail: {r_bsyn.stdout}")
+            self.assertIn("无效折腾", r_bsyn.stdout)
+
+            # 3. Non-placeholder section missing EV-001 triggers warning
+            sec_file = ws / "manuscript" / "intro_sec01.md"
+            sec_file.write_text(
+                "平台改造后基层干部持续保留纸质备查卷宗，逐步锁定在防御性留痕均衡之中。\n",
+                encoding="utf-8",
+            )
+            r_miss_ev = run_py(
+                verify_script,
+                [str(sec_file), "--workspace", str(ws), "--section-id", "intro_sec01", "--min-chars", "0", "--json"],
+            )
+            d_miss_ev = json.loads(r_miss_ev.stdout)
+            self.assertTrue(
+                any("EV-001" in w for w in d_miss_ev.get("warnings", [])),
+                f"Expected missing EV-001 warning, got: {d_miss_ev.get('warnings')}",
+            )
+
+            # 4. Real evidence [EV-101] enables hallucinated [EV-999] hard error
+            (ws / "evidence" / "vol0_evidence.md").write_text(
+                "### [EV-101] L县效能办回访记录\n"
+                "- **citation**: L县效能办. 基层减负专项回访通报[Z]. 2020.\n"
+                "- **type**: archive\n"
+                "- **sections**: intro_sec01\n\n"
+                "该份通报详细记录了全镇二十三个行政村在政务巡查电子化改造后的台账数量变化与工作群增减过程，确认线上打卡并未取代纸质卷宗。\n",
+                encoding="utf-8",
+            )
+            sec_file.write_text(
+                "L县回访数据证实了防御性留痕均衡 [EV-101]，但另有一则来源不明的记录 [EV-999]。\n",
+                encoding="utf-8",
+            )
+            r_halluc = run_py(
+                verify_script,
+                [str(sec_file), "--workspace", str(ws), "--section-id", "intro_sec01", "--min-chars", "0", "--mark-failed", "--json"],
+            )
+            self.assertEqual(r_halluc.returncode, 1, f"Hallucinated EV-999 should fail: {r_halluc.stdout}")
+            d_halluc = json.loads(r_halluc.stdout)
+            self.assertFalse(d_halluc["pass"])
+            self.assertTrue(any("EV-999" in e for e in d_halluc.get("errors", [])), d_halluc.get("errors"))
+
+            # 5. --mark-failed updates status == "review_failed", actual_cn_chars, and emits marked_failed: True
+            self.assertTrue(d_halluc.get("marked_failed"), d_halluc)
+            updated_outline = json.loads(outline_path.read_text(encoding="utf-8"))
+            sec_meta = updated_outline["sections"][0]
+            self.assertEqual(sec_meta["status"], "review_failed")
+            self.assertGreater(sec_meta.get("actual_cn_chars", 0), 0)
+
+    def test_16_validate_architecture_and_workspace_upgrade(self):
+        init_script = SCRIPTS_DIR / "init_book_project.py"
+        validate_script = SCRIPTS_DIR / "validate_architecture.py"
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = Path(tmp) / "ws"
+            res = run_py(init_script, ["--target", str(ws), "--title", "架构验证专著", "--no-git"])
+            self.assertEqual(res.returncode, 0, res.stderr)
+
+            # Broken workspace: undefined key_concepts, invalid first_introduced_in, missing EV ID in real evidence mode
+            (ws / "architecture" / "00_core_thesis.md").write_text(
+                "# 核心论点\n\n数字化留痕在问责压力下会催生防御性共谋均衡。\n",
+                encoding="utf-8",
+            )
+            (ws / "evidence" / "vol0_evidence.md").write_text(
+                "### [EV-101] 田野访谈档案\n"
+                "- **citation**: 周雪光. 中国国家治理的制度逻辑[M]. 北京: 三联书店, 2017.\n"
+                "- **type**: literature\n"
+                "- **sections**: intro_sec01\n\n"
+                "系统阐述了上下级控制权分配与基层共谋行为的结构性逻辑，为本文剖析数字留痕背景下的避责激励提供了核心分析基准与比较视野。\n",
+                encoding="utf-8",
+            )
+            concepts_path = ws / "architecture" / "01_concept_dictionary.json"
+            broken_concepts = {
+                "book_title": "架构验证专著",
+                "core_concepts": [
+                    {
+                        "id": "C01",
+                        "term": "防御性留痕均衡",
+                        "en_term": "Defensive Trace Equilibrium",
+                        "definition": "高频督查与问责并存下的低效稳定状态。",
+                        "analytical_level": "cross-level",
+                        "boundary_conditions": "适用于因果模糊且问责刚性的治理任务。",
+                        "forbidden_synonyms": ["无效折腾"],
+                        "first_introduced_in": "nonexistent_sec",
+                    }
+                ],
+            }
+            concepts_path.write_text(json.dumps(broken_concepts, ensure_ascii=False, indent=2), encoding="utf-8")
+
+            outline_path = ws / "architecture" / "02_master_outline.json"
+            outline = json.loads(outline_path.read_text(encoding="utf-8"))
+            outline["sections"][0].update(
+                {
+                    "title": "经验反常与问题提出",
+                    "opening_paradox": "台账总量在电子化后翻倍。",
+                    "dialogue_theories": ["控制权理论"],
+                    "core_mechanism": "避责激励驱动双轨留痕。",
+                    "key_concepts": ["未定义概念"],
+                    "required_evidence_ids": ["EV-404"],
+                }
+            )
+            outline_path.write_text(json.dumps(outline, ensure_ascii=False, indent=2), encoding="utf-8")
+
+            r_bad = run_py(validate_script, ["--workspace", str(ws), "--phase", "all", "--json"])
+            self.assertEqual(r_bad.returncode, 1, f"Expected validation failure: {r_bad.stdout}")
+            d_bad = json.loads(r_bad.stdout)
+            self.assertFalse(d_bad["pass"])
+            err_joined = "\n".join(d_bad["errors"])
+            self.assertIn("nonexistent_sec", err_joined)
+            self.assertIn("未定义概念", err_joined)
+            self.assertIn("EV-404", err_joined)
+
+            # Fix all 3 issues -> exit 0, pass == True
+            broken_concepts["core_concepts"][0]["first_introduced_in"] = "intro_sec01"
+            concepts_path.write_text(json.dumps(broken_concepts, ensure_ascii=False, indent=2), encoding="utf-8")
+            outline["sections"][0]["key_concepts"] = ["防御性留痕均衡"]
+            outline["sections"][0]["required_evidence_ids"] = ["EV-101"]
+            outline_path.write_text(json.dumps(outline, ensure_ascii=False, indent=2), encoding="utf-8")
+
+            r_ok = run_py(validate_script, ["--workspace", str(ws), "--phase", "all", "--json"])
+            self.assertEqual(r_ok.returncode, 0, f"Expected validation pass: {r_ok.stdout}\n{r_ok.stderr}")
+            d_ok = json.loads(r_ok.stdout)
+            self.assertTrue(d_ok["pass"])
+
+            # --upgrade restores mutated script while preserving custom thesis & outline verbatim
+            status_dst = ws / "scripts" / "book_status.py"
+            status_dst.write_text("# MUTATED SCRIPT\n", encoding="utf-8")
+            custom_thesis = "# 自定义核心论点\n\n这里是不可覆盖的用户正文。\n"
+            thesis_path = ws / "architecture" / "00_core_thesis.md"
+            thesis_path.write_text(custom_thesis, encoding="utf-8")
+            custom_outline_raw = outline_path.read_text(encoding="utf-8")
+
+            r_upg = run_py(init_script, ["--target", str(ws), "--upgrade"])
+            self.assertEqual(r_upg.returncode, 0, f"--upgrade failed: {r_upg.stderr}\n{r_upg.stdout}")
+            d_upg = json.loads(r_upg.stdout)
+            self.assertTrue(d_upg.get("upgraded"))
+            self.assertEqual(
+                status_dst.read_text(encoding="utf-8"),
+                (SCRIPTS_DIR / "book_status.py").read_text(encoding="utf-8"),
+            )
+            self.assertEqual(thesis_path.read_text(encoding="utf-8"), custom_thesis)
+            self.assertEqual(outline_path.read_text(encoding="utf-8"), custom_outline_raw)
+
+    def test_17_compile_book_frontmatter_heading_shift_ev_modes_and_status(self):
+        init_script = SCRIPTS_DIR / "init_book_project.py"
+        compile_script = SCRIPTS_DIR / "compile_book.py"
+        status_script = SCRIPTS_DIR / "book_status.py"
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = Path(tmp) / "ws"
+            res = run_py(init_script, ["--target", str(ws), "--title", "合卷测试专著", "--no-git"])
+            self.assertEqual(res.returncode, 0, res.stderr)
+
+            (ws / "evidence" / "vol0_evidence.md").write_text(
+                "### [EV-101]\n"
+                "- **citation**: 周雪光. 中国国家治理的制度逻辑[M]. 2017.\n"
+                "- **type**: literature\n"
+                "- **sections**: sec01\n\n"
+                "控制权理论框架与基层治理逻辑的核心论证材料。\n",
+                encoding="utf-8",
+            )
+
+            outline_path = ws / "architecture" / "02_master_outline.json"
+            outline = json.loads(outline_path.read_text(encoding="utf-8"))
+            outline["sections"] = [
+                {
+                    "order": 1,
+                    "id": "sec01",
+                    "volume_id": "vol0",
+                    "chapter_num": 1,
+                    "chapter_title": "理论基础",
+                    "section_num": 1,
+                    "title": "控制权视角",
+                    "target_cn_chars": 3000,
+                    "opening_paradox": "考核越紧越易变通。",
+                    "dialogue_theories": ["控制权理论"],
+                    "core_mechanism": "风险转移。",
+                    "key_concepts": [],
+                    "required_evidence_ids": ["EV-101"],
+                    "bridge_from_prev": "开篇。",
+                    "bridge_to_next": "引出第二节。",
+                    "status": "done",
+                    "actual_cn_chars": 80,
+                },
+                {
+                    "order": 2,
+                    "id": "sec02",
+                    "volume_id": "vol0",
+                    "chapter_num": 1,
+                    "chapter_title": "理论基础",
+                    "section_num": 2,
+                    "title": "执行偏差",
+                    "target_cn_chars": 3000,
+                    "opening_paradox": "双轨留痕长期并存。",
+                    "dialogue_theories": ["项目制"],
+                    "core_mechanism": "避责均衡。",
+                    "key_concepts": [],
+                    "required_evidence_ids": [],
+                    "bridge_from_prev": "承接第一节。",
+                    "bridge_to_next": "引出第三节。",
+                    "status": "review_failed",
+                    "actual_cn_chars": 0,
+                },
+                {
+                    "order": 3,
+                    "id": "sec03",
+                    "volume_id": "vol0",
+                    "chapter_num": 1,
+                    "chapter_title": "理论基础",
+                    "section_num": 3,
+                    "title": "边界条件",
+                    "target_cn_chars": 3000,
+                    "opening_paradox": "邻县并未内卷。",
+                    "dialogue_theories": ["容错机制"],
+                    "core_mechanism": "横向监督。",
+                    "key_concepts": [],
+                    "required_evidence_ids": [],
+                    "bridge_from_prev": "承接第二节。",
+                    "bridge_to_next": "收束。",
+                    "status": "pending",
+                    "actual_cn_chars": 0,
+                },
+            ]
+            outline_path.write_text(json.dumps(outline, ensure_ascii=False, indent=2), encoding="utf-8")
+
+            sec01_md = (
+                "---\n"
+                "id: sec01\n"
+                "status: done\n"
+                "---\n"
+                "# 控制权视角\n\n"
+                "## 一、内部小节\n\n"
+                "既有研究揭示了组织内部的共谋激励（周雪光，2017）[EV-101]。\n\n"
+                "```python\n"
+                "# comment\n"
+                "x = 1\n"
+                "```\n"
+            )
+            (ws / "manuscript" / "sec01.md").write_text(sec01_md, encoding="utf-8")
+
+            # 1. Default compile_book.py (--allow-partial)
+            r_def = run_py(compile_script, ["--workspace", str(ws), "--allow-partial"])
+            self.assertEqual(r_def.returncode, 0, r_def.stderr)
+            book_def = (ws / "release" / "book_full.md").read_text(encoding="utf-8")
+            self.assertNotIn("status: done", book_def)
+            self.assertNotIn("\n# 控制权视角\n", book_def)
+            self.assertIn("### 1.1 控制权视角", book_def)
+            self.assertIn("#### 一、内部小节", book_def)
+            self.assertIn("# comment", book_def)
+            self.assertIn("周雪光. 中国国家治理的制度逻辑[M]. 2017.", book_def)
+
+            # 2. --ev-mode footnote --cited-only
+            r_fn = run_py(
+                compile_script,
+                ["--workspace", str(ws), "--allow-partial", "--ev-mode", "footnote", "--cited-only", "--output-name", "book_fn"],
+            )
+            self.assertEqual(r_fn.returncode, 0, r_fn.stderr)
+            book_fn = (ws / "release" / "book_fn.md").read_text(encoding="utf-8")
+            self.assertIn("[^EV-101]", book_fn)
+            self.assertIn("[^EV-101]: 周雪光. 中国国家治理的制度逻辑[M]. 2017.", book_fn)
+
+            # 3. --ev-mode strip --cited-only
+            r_strip = run_py(
+                compile_script,
+                ["--workspace", str(ws), "--allow-partial", "--ev-mode", "strip", "--cited-only", "--output-name", "book_strip"],
+            )
+            self.assertEqual(r_strip.returncode, 0, r_strip.stderr)
+            book_strip = (ws / "release" / "book_strip.md").read_text(encoding="utf-8")
+            self.assertNotIn("[EV-101]", book_strip.split("# 附录二")[0])
+            self.assertIn("（周雪光，2017）", book_strip)
+
+            # 4. book_status.py --json
+            r_stat = run_py(status_script, ["--workspace", str(ws), "--json"])
+            self.assertEqual(r_stat.returncode, 0, r_stat.stderr)
+            d_stat = json.loads(r_stat.stdout)
+            self.assertEqual(d_stat["sections_failed"], 1)
+            self.assertEqual(d_stat["missing_summaries"], ["sec01"])
+            nxt = d_stat["next_pending_section"]
+            self.assertEqual(nxt["id"], "sec02")
+            self.assertEqual(nxt["prev_section_id"], "sec01")
+            self.assertEqual(nxt["prev_summary_path"], "architecture/summaries/sec01_summary.md")
+            self.assertFalse(nxt["prev_summary_exists"])
+
+    def test_18_audit_out_mkdir_compare_conservation_and_install_sh(self):
+        audit_script = SCRIPTS_DIR / "audit_chinese_prose.py"
+        install_sh = REPO_ROOT / "install.sh"
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+
+            # 1. --out auto-creates nested parent directories
+            nested_out = tmp_dir / "nonexistent" / "nested" / "dir" / "report.md"
+            r_out = run_py(audit_script, [str(AI_FIXTURE), "--out", str(nested_out)])
+            self.assertEqual(r_out.returncode, 0, f"--out nested mkdir failed: {r_out.stderr}\n{r_out.stdout}")
+            self.assertTrue(nested_out.exists(), "Nested report file was not created")
+
+            # 2. --compare Chinese numerals, epistemic qualifiers, and citation year non-double-counting
+            before_md = tmp_dir / "before.md"
+            after_md = tmp_dir / "after.md"
+            before_md.write_text(
+                "涉及十七个乡镇、超过六成样本，可能与激励错配有关（周雪光，2017）。\n",
+                encoding="utf-8",
+            )
+            after_md.write_text(
+                "涉及多个乡镇、超过部分样本，必然与激励错配有关（周雪光，2017）。\n",
+                encoding="utf-8",
+            )
+            r_cmp = run_py(audit_script, [str(before_md), "--compare", str(after_md), "--json"])
+            self.assertEqual(r_cmp.returncode, 0, f"--compare failed: {r_cmp.stderr}\n{r_cmp.stdout}")
+            d_cmp = json.loads(r_cmp.stdout)
+            ic = d_cmp["information_conservation"]
+            self.assertFalse(ic["conservation_ok"], ic)
+            miss_cn = {x["token"] for x in ic["missing_chinese_numerals"]}
+            self.assertIn("十七个", miss_cn)
+            self.assertIn("六成", miss_cn)
+            self.assertTrue(ic["qualifier_drift_warn"], ic)
+            miss_qual = {x["token"] for x in ic["missing_epistemic_qualifiers"]}
+            self.assertIn("可能", miss_qual)
+
+            # Verify citation year 2017 is NOT double-counted in years when citation is dropped
+            no_cit_md = tmp_dir / "no_cit.md"
+            no_cit_md.write_text("涉及十七个乡镇、超过六成样本，可能与激励错配有关。\n", encoding="utf-8")
+            r_cit = run_py(audit_script, [str(before_md), "--compare", str(no_cit_md), "--json"])
+            self.assertEqual(r_cit.returncode, 0, r_cit.stderr)
+            ic_cit = json.loads(r_cit.stdout)["information_conservation"]
+            self.assertFalse(ic_cit["conservation_ok"], ic_cit)
+            self.assertTrue(
+                any("周雪光" in x["token"] and "2017" in x["token"] for x in ic_cit["missing_citations_author_year"]),
+                ic_cit,
+            )
+            self.assertEqual(ic_cit["missing_years"], [], f"Citation year 2017 was double-counted in years: {ic_cit}")
+
+            # 3. install.sh with AGY_SKILLS_DIR leaves real $HOME untouched
+            real_skill_dir = Path.home() / ".gemini" / "config" / "skills" / "social-science-monograph"
+            existed_before = real_skill_dir.exists()
+            mtime_before = real_skill_dir.stat().st_mtime_ns if existed_before else None
+
+            fake_skills_dir = tmp_dir / "agy_skills"
+            env = {**os.environ, "AGY_SKILLS_DIR": str(fake_skills_dir)}
+            r_inst = subprocess.run(
+                [str(install_sh)],
+                cwd=str(REPO_ROOT),
+                env=env,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+            )
+            self.assertEqual(r_inst.returncode, 0, f"install.sh failed: {r_inst.stderr}\n{r_inst.stdout}")
+            installed_root = fake_skills_dir / "social-science-monograph"
+            self.assertTrue((installed_root / "SKILL.md").exists(), "Installed SKILL.md missing")
+            for script_name in ALL_SCRIPTS:
+                sp = installed_root / "scripts" / script_name
+                self.assertTrue(sp.exists(), f"Missing installed script {script_name}")
+                self.assertTrue(os.access(sp, os.X_OK), f"Installed script not executable: {script_name}")
+
+            self.assertEqual(real_skill_dir.exists(), existed_before, "install.sh touched real $HOME!")
+            if existed_before:
+                self.assertEqual(real_skill_dir.stat().st_mtime_ns, mtime_before, "install.sh modified real $HOME!")
 
 
 if __name__ == "__main__":

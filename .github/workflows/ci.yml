@@ -1,0 +1,35 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+      - "release/**"
+  pull_request:
+    branches:
+      - main
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ["3.10", "3.11", "3.12"]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Syntax check Python scripts and tests
+        run: python3 -m py_compile skills/social-science-monograph/scripts/*.py tests/test_skill_pipeline.py
+
+      - name: Run pipeline regression tests
+        run: python3 tests/test_skill_pipeline.py
+
+      - name: Smoke-test installer
+        run: AGY_SKILLS_DIR=/tmp/agy-skills ./install.sh && test -f /tmp/agy-skills/social-science-monograph/SKILL.md && rm -rf /tmp/agy-skills

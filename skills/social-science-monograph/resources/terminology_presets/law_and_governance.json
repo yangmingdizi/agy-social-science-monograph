@@ -1,0 +1,49 @@
+{
+  "name": "law_and_governance",
+  "description": "法学、纪检监察与法治治理规范术语预设。",
+  "rules": [
+    {
+      "pattern": "法制国家",
+      "canonical": "法治国家",
+      "note": "“法制”偏重法律制度，“法治”强调依法治理；官方固定搭配为“法治国家”。",
+      "is_regex": false,
+      "scan_keep_quotes": false
+    },
+    {
+      "pattern": "法制政府",
+      "canonical": "法治政府",
+      "note": "“法制”偏重制度文本，“法治”强调依法行政；官方固定搭配为“法治政府”。",
+      "is_regex": false,
+      "scan_keep_quotes": false
+    },
+    {
+      "pattern": "法制社会",
+      "canonical": "法治社会",
+      "note": "“法制”偏重制度体系，“法治”强调规则之治；官方固定搭配为“法治社会”。",
+      "is_regex": false,
+      "scan_keep_quotes": false
+    },
+    {
+      "pattern": "法制建设",
+      "canonical": "法治建设",
+      "note": "仅讨论成文法律制度供给时可保留“法制”，讨论全面依法治国整体推进时须用“法治建设”。",
+      "is_regex": false,
+      "scan_keep_quotes": false
+    },
+    {
+      "pattern": "执法执纪",
+      "canonical": "执纪执法",
+      "note": "纪检监察规范表述遵循“纪在法前”逻辑，固定语序为“执纪执法”。",
+      "is_regex": false,
+      "scan_keep_quotes": false
+    },
+    {
+      "pattern": "刑事附带民事赔偿诉讼",
+      "canonical": "刑事附带民事诉讼",
+      "note": "依据《中华人民共和国刑事诉讼法》法定术语，应表述为“刑事附带民事诉讼”。",
+      "is_regex": false,
+      "scan_keep_quotes": false
+    }
+  ],
+  "acronym_expansions": []
+}

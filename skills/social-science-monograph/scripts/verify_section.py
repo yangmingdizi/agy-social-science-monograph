@@ -12,7 +12,9 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 import audit_chinese_prose  # noqa: E402
+import md_utils  # noqa: E402
 import press_proofread  # noqa: E402
+import validate_architecture  # noqa: E402
 
 DEFAULT_FORBIDDEN_PHRASES = list(
     dict.fromkeys(
@@ -20,14 +22,14 @@ DEFAULT_FORBIDDEN_PHRASES = list(
     )
 )
 
-CJK_RE = re.compile(r"[\u4e00-\u9fff]")
-LIST_LINE_RE = re.compile(r"^\s*(?:[-*+]\s+|\d+[.)、]\s+|[（(]\d+[)）]\s+)")
-SUBHEADING_RE = re.compile(r"^\s*#{3,6}\s+")
+CJK_RE = md_utils.CJK_RE
+LIST_LINE_RE = md_utils.LIST_LINE_RE
+SUBHEADING_RE = md_utils.SUBHEADING_H3_H6_RE
 UNVERIFIED_RE = re.compile(r"\[(?:待核查|待补充|TODO|TBD|CITATION NEEDED)[^\]]*\]", re.IGNORECASE)
 
 
 def count_cjk(text: str) -> int:
-    return len(CJK_RE.findall(text))
+    return md_utils.count_cjk(text)
 
 
 def load_json(path: Path) -> dict:
@@ -54,8 +56,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--min-chars",
         type=int,
-        default=0,
-        help="Minimum pure CJK characters required (defaults to 95%% of outline target_cn_chars, or 4000).",
+        default=None,
+        help="Minimum pure CJK characters required (0 disables char hard-gate; defaults to 95%% of outline target_cn_chars, or 4000).",
     )
     parser.add_argument(
         "--max-list-ratio",
@@ -80,9 +82,19 @@ def parse_args() -> argparse.Namespace:
         help="Allow explicit [待核查出处] markers without failing (useful for early exploratory drafts).",
     )
     parser.add_argument(
+        "--require-evidence",
+        action="store_true",
+        help="Fail hard if any cited [EV-...] is absent from evidence/*.md even when evidence/ is empty.",
+    )
+    parser.add_argument(
         "--mark-done",
         action="store_true",
         help="If verification passes, update section status='done' and actual_cn_chars in 02_master_outline.json.",
+    )
+    parser.add_argument(
+        "--mark-failed",
+        action="store_true",
+        help="Update section status='review_failed' and actual_cn_chars in 02_master_outline.json (mutually exclusive with --mark-done).",
     )
     parser.add_argument(
         "--json",
@@ -94,6 +106,14 @@ def parse_args() -> argparse.Namespace:
 
 def main() -> int:
     args = parse_args()
+    if args.mark_done and args.mark_failed:
+        err = {"pass": False, "errors": ["--mark-done and --mark-failed are mutually exclusive."]}
+        print(
+            json.dumps(err, ensure_ascii=False) if args.json else f"[ERROR] {err['errors'][0]}",
+            file=sys.stdout if args.json else sys.stderr,
+        )
+        return 1
+
     md_path = Path(args.markdown_file).resolve()
     workspace = Path(args.workspace).resolve()
 
@@ -103,8 +123,13 @@ def main() -> int:
         return 1
 
     text = md_path.read_text(encoding="utf-8")
-    lines = text.splitlines()
-    non_empty_lines = [ln for ln in lines if ln.strip()]
+    structure_masked = md_utils.mask_for_prose_structure(text)
+    lexical_masked = md_utils.mask_for_lexical_scan(text)
+    non_empty_lines = [
+        ln
+        for ln in structure_masked.splitlines()
+        if ln.strip() and not md_utils.HR_LINE_RE.match(ln)
+    ]
     section_id = args.section_id or md_path.stem
 
     outline_path = workspace / "architecture" / "02_master_outline.json"
@@ -119,8 +144,8 @@ def main() -> int:
             section_meta = sec
             break
 
-    # Determine minimum CJK threshold
-    if args.min_chars > 0:
+    # Determine minimum CJK threshold (0 truly disables the char hard-gate)
+    if args.min_chars is not None:
         min_chars = args.min_chars
     elif section_meta and section_meta.get("target_cn_chars"):
         min_chars = int(section_meta["target_cn_chars"] * 0.95)
@@ -143,9 +168,9 @@ def main() -> int:
     tier_f = prose_audit["tier_f_fingerprints"]
     tier_c = prose_audit["tier_c_distribution"]
 
-    # 1. Pure CJK character count check
-    cjk_count = count_cjk(text)
-    if cjk_count < min_chars:
+    # 1. Pure CJK character count check (excluding YAML frontmatter & code)
+    cjk_count = md_utils.count_cjk(structure_masked)
+    if min_chars > 0 and cjk_count < min_chars:
         deficit = min_chars - cjk_count
         errors.append(
             f"纯汉字字数不足：当前 {cjk_count} 字，硬门禁最低要求 {min_chars} 字（还差 {deficit} 字）。请深化微观机制推演与案例深描，切勿注水。"
@@ -218,20 +243,16 @@ def main() -> int:
             f"碎片化列表/小标题占比超标：当前 {list_ratio:.1%}（{list_or_subhead_lines}/{total_non_empty} 行），上限为 {args.max_list_ratio:.1%}。请将要点列表改写为绵密连贯的学术论证段落。"
         )
 
-    # Check average substantive paragraph length (excluding headings/lists/blockquotes)
-    prose_paragraphs = [
-        ln.strip()
-        for ln in non_empty_lines
-        if not ln.lstrip().startswith(("#", ">", "|", "```")) and not LIST_LINE_RE.match(ln)
-    ]
-    if len(prose_paragraphs) < 8:
+    # Extract substantive prose paragraphs (excluding frontmatter, code, headings, lists, blockquotes, tables, HRs)
+    prose_paragraphs = md_utils.extract_prose_paragraphs(text)
+    if min_chars >= 1500 and len(prose_paragraphs) < 8:
         warnings.append(f"正文自然段落数偏少（仅 {len(prose_paragraphs)} 段），请检查段落划分与推演层次。")
 
-    # 4. Concept dictionary alignment & forbidden synonyms
+    # 4. Concept dictionary alignment & quote-masked forbidden synonyms
     concept_map = {c.get("term"): c for c in concepts_data.get("core_concepts", []) if c.get("term")}
     for term, cobj in concept_map.items():
         for bad_syn in cobj.get("forbidden_synonyms", []):
-            if bad_syn and not bad_syn.startswith("示例") and bad_syn in text:
+            if bad_syn and not bad_syn.startswith("示例") and bad_syn in lexical_masked:
                 errors.append(
                     f"概念漂移违例：正文出现了禁用混同词 '{bad_syn}'，请统一替换为词典标准术语 '{term}'（{cobj.get('id', '')}）。"
                 )
@@ -240,25 +261,40 @@ def main() -> int:
         missing_concepts = [
             kc
             for kc in section_meta.get("key_concepts", [])
-            if kc and not kc.startswith("待定") and kc not in text
+            if kc and not kc.startswith("待定") and kc not in structure_masked
         ]
         if missing_concepts:
             errors.append(
                 f"缺失本节大纲指定的锚定概念：{', '.join(missing_concepts)}。请确保与总纲核心概念体系咬合。"
             )
 
+        is_starter_placeholder = (
+            "示例占位" in section_meta.get("title", "")
+            or section_meta.get("opening_paradox", "").startswith("待填入")
+        )
         missing_ev = [
             ev
             for ev in section_meta.get("required_evidence_ids", [])
-            if ev and ev != "EV-001" and ev not in text
+            if ev and not (ev == "EV-001" and is_starter_placeholder) and ev not in structure_masked
         ]
         if missing_ev:
             warnings.append(
                 f"未检测到本节大纲关联的实证编号显式标记（{', '.join(missing_ev)}），请确认是否已实质融入案例并在文末/脚注溯源。"
             )
 
+    # 4b. Cross-check cited [EV-...] IDs against evidence/*.md
+    ev_index = validate_architecture.load_evidence_index(workspace)
+    has_real_evidence = any(not v.get("is_placeholder") for v in ev_index.values())
+    cited_ev_ids = list(dict.fromkeys(validate_architecture.EV_ID_RE.findall(structure_masked)))
+    if args.require_evidence or has_real_evidence:
+        for ev_id in cited_ev_ids:
+            if ev_id not in ev_index:
+                errors.append(
+                    f"引用了实证库中不存在的证据编号：[{ev_id}]（请先核实写入 evidence/）"
+                )
+
     # 5. Unverified citation markers check
-    unverified_hits = UNVERIFIED_RE.findall(text)
+    unverified_hits = UNVERIFIED_RE.findall(structure_masked)
     if unverified_hits and not args.allow_unverified:
         errors.append(
             f"存在 {len(unverified_hits)} 处未核实文献/事实占位符（如 {unverified_hits[0]}）。请检索核实并写入 evidence/ 后替换为真实引文。"
@@ -301,13 +337,24 @@ def main() -> int:
     passed = len(errors) == 0
 
     # Optional atomic state update
-    if passed and args.mark_done and section_meta is not None:
+    marked_done = False
+    marked_failed = False
+    if args.mark_failed and section_meta is not None:
+        section_meta["status"] = "review_failed"
+        section_meta["actual_cn_chars"] = cjk_count
+        outline_path.write_text(
+            json.dumps(outline, ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8",
+        )
+        marked_failed = True
+    elif passed and args.mark_done and section_meta is not None:
         section_meta["status"] = "done"
         section_meta["actual_cn_chars"] = cjk_count
         outline_path.write_text(
             json.dumps(outline, ensure_ascii=False, indent=2) + "\n",
             encoding="utf-8",
         )
+        marked_done = True
 
     prose_summary = {
         "score": prose_audit["score"],
@@ -345,7 +392,8 @@ def main() -> int:
         "list_and_subheading_ratio": round(list_ratio, 4),
         "max_allowed_ratio": args.max_list_ratio,
         "paragraph_count": len(prose_paragraphs),
-        "marked_done": bool(passed and args.mark_done and section_meta is not None),
+        "marked_done": marked_done,
+        "marked_failed": marked_failed,
         "errors": errors,
         "warnings": warnings,
         "prose_audit": prose_summary,

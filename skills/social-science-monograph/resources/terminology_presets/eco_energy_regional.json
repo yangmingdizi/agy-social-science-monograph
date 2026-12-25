@@ -1,0 +1,44 @@
+{
+  "name": "eco_energy_regional",
+  "description": "生态文明、能源转型与区域规划规范术语及缩略语首次展开预设。",
+  "rules": [
+    {
+      "pattern": "绿山理念|两山理论",
+      "canonical": "“绿水青山就是金山银山”理念 / “两山”理念",
+      "note": "官方规范提法为“理念”，不可写“两山理论”或“绿山理念”。",
+      "is_regex": true,
+      "scan_keep_quotes": false
+    },
+    {
+      "pattern": "氢气产业",
+      "canonical": "氢能产业",
+      "note": "产业政策口径统一为“氢能产业”。",
+      "is_regex": false,
+      "scan_keep_quotes": false
+    },
+    {
+      "pattern": "(?<![“\"「])三区三线(?![”\"」])",
+      "canonical": "“三区三线”",
+      "note": "核心规划概念须加引号（首次出现建议展开三区与三线）。",
+      "is_regex": true,
+      "scan_keep_quotes": true
+    }
+  ],
+  "acronym_expansions": [
+    {
+      "abbr": "EOD模式",
+      "full_zh": "生态环境导向的开发",
+      "canonical": "生态环境导向的开发（EOD）模式"
+    },
+    {
+      "abbr": "GEP核算",
+      "full_zh": "生态系统生产总值",
+      "canonical": "生态系统生产总值（GEP）核算"
+    },
+    {
+      "abbr": "沙戈荒",
+      "full_zh": "沙漠、戈壁、荒漠",
+      "canonical": "沙漠、戈壁、荒漠地区（“沙戈荒”）"
+    }
+  ]
+}

@@ -2,8 +2,8 @@
   "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "social-science-monograph",
   "displayName": "Social Science Monograph Engine (200k Book-as-Code)",
-  "version": "1.2.0",
-  "description": "Book-as-Code multi-agent methodology and skill for architecting, researching, drafting, peer-reviewing, editorial proofreading ('三审三校'), and compiling 200,000+ character original Chinese social science and policy monographs—featuring 3-layer Chinese de-AI auditing, POS/inference checks, quote masking, X-tier safeguards, dual academic/cn-press compliance & terminology checks, and cross-chapter duplicate detection.",
+  "version": "1.3.0",
+  "description": "Book-as-Code multi-agent methodology and skill for architecting, researching, drafting, peer-reviewing, editorial proofreading ('三审三校'), and compiling 200,000+ character original Chinese social science and policy monographs—featuring cross-file architecture/evidence validation, 3-layer Chinese de-AI auditing (quote masking, POS/inference & qualifier conservation), dual academic/cn-press compliance with modular terminology presets, cross-chapter duplicate detection, citation compilation modes (keep/footnote/strip), and safe workspace --upgrade.",
   "author": "yangmingdizi",
   "repository": "https://github.com/yangmingdizi/agy-social-science-monograph",
   "suggestedPrompts": [

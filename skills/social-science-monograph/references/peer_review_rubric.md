@@ -22,14 +22,15 @@
 
 ### 第一层：脚本定量门禁与引文遮蔽（Layer 1: Script Gate）
 
-在人工/LLM 语义盲审前，必须先跑通三道脚本检查（含出版级“三审三校”口径核验）：
+在人工/LLM 语义盲审前，必须先跑通四道脚本检查（含跨文件架构/证据库校验与出版级“三审三校”口径核验；返修轮次后还须附带 `--compare` 信息守恒对比结果）：
 
 ```bash
+python3 scripts/validate_architecture.py --workspace . --phase 3 --require-evidence --json
 python3 scripts/audit_chinese_prose.py manuscript/{sid}.md --workspace . --json --candidates
-python3 scripts/press_proofread.py manuscript/{sid}.md --workspace . --json
+python3 scripts/press_proofread.py manuscript/{sid}.md --workspace . [--presets general_cn_policy,law_and_governance] [--max-hits 0] --json
 python3 scripts/verify_section.py manuscript/{sid}.md --section-id {sid} --json
 ```
-*(内地出版社/政策专著项目在后两条命令加 `--press-check` 或在 `02_master_outline.json` 中设定 `"press_profile": "cn-press"`。)*
+*(内地出版社/政策专著项目在后两条命令加 `--press-check` 或在 `02_master_outline.json` 中设定 `"press_profile": "cn-press"`；改稿返修后执行 `python3 scripts/audit_chinese_prose.py <before.md> --compare manuscript/{sid}.md --json`，核验中文数量词守恒与 `qualifier_drift_warn` 认识论限定词漂移提醒。)*
 
 - **引文与档案史料遮蔽豁免机制**：`audit_chinese_prose.py` 在扫描 Tier A / Tier B 词表前，会自动以等长空格（保留换行与行号）遮蔽以下区域：YAML frontmatter、围栏代码块与行内代码、`>` 块引用，以及 `“…”`、`「…」` 内的田野访谈原话与历史档案引文。**因此，受访者口语（如“说白了”）或档案原话（如“具有重要意义”）绝不会触发误报**，审稿人亦不得擅自改写引号内的一手材料。
 - **硬拦截与分级解读**：
@@ -39,14 +40,14 @@ python3 scripts/verify_section.py manuscript/{sid}.md --section-id {sid} --json
     - `B02_NOMINALIZATION`（`进行…的构建/分析/探讨/研究/考察/审视/重塑/解构/梳理`、`实现对…的`、`加以…`）
     - `B03_PASSIVE_TRANSLATIONESE`（`被…所…`）
     - `B04_COPULA_AVOIDANCE`（`作为…的载体/缩影/体现/抓手`、`扮演着…的角色`、`充当着…的角色`、`构成了…的底色`）
-    - `B05_VAGUE_ATTRIBUTION`（`有学者指出/认为`、`研究表明/显示`、`普遍认为`、`众所周知`，前后 25 字内无 `（…）`、`(...)` 或 `[EV-…]` 引用——**硬报错**）
+    - `B05_VAGUE_ATTRIBUTION`（`有学者指出/认为`、`研究表明/显示`、`普遍认为`、`众所周知`；按**同段整句引用窗口**含句末标点后 `[EV-…]`/`[^1]` 延展区核查，已收紧括号引用正则，排除 `（例如，……）` 等假引用——**硬报错**）
     - `B06_GRANDIOSE_PUFFERY`（`标志着…里程碑`、`折射出…时代`、`彰显了…活力/生命力/张力`、`勾勒出…图景`、`交织成…画卷`）
-    - `B07_DE_CHAIN_OVERLOAD`（单分句 `的` ≥ 4 个，或无标点连续汉字 > 55 字）
+    - `B07_DE_CHAIN_OVERLOAD`（单分句 `的` ≥ 4 个，或无标点连续汉字 > 55 字；已在 `——`/`—`/`……` 处切分分句，避免误并）
     - `B08_ENUMERATION_PILEUP`（单分句连续 ≥ 3 个顿号 `A、B、C、D`）
     - `B09_CONCLUSION_COLON`（非引语、非标题结论宣告式冒号，如 `核心在于：`、`本质是：`）
   - **Tier F（排版与标点指纹）**：`bold_lead_list_lines > 0`（`- **概念**：解释` 伪卡片清单）及 `straight_quote_cjk_hits > 3` 为硬报错；破折号密度 `> 2.0/千字` 预警（若 `architecture/style_anchor.md` 自身高于该密度则自动豁免）。
   - **Tier C（节奏分布遥测）**：句长均值、句长 CV、超长句（>90 字）、短呼吸句（≤18 字）、匀齐段落三连、连接词密度、`mtld_approx` 等——**仅作遥测参考，绝不单独触发失败门禁**。
-  - **综合分门禁**：`verify_section.py` 默认 `--min-prose-score 70`（`0` 可关闭硬门禁），低于阈值直接拦截。
+  - **综合分与守恒门禁**：`verify_section.py` 默认 `--min-prose-score 70`（`0` 关闭硬门禁；`--min-chars 0` 关闭短片段字数下限）；返修后 `--compare` 核查数字、中文数量词（如 `十七个`/`六成`）与 `qualifier_drift_warn` 限定词漂移提醒。
 
 ### 第二层：四项封闭标签语义判读 + 词性搭配与推导审计（Layer 2: Semantic & POS/Inference Audit）
 
