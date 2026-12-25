@@ -10,9 +10,11 @@
 
 ```text
 agy-social-science-monograph/
-├── plugin.json                                     # Antigravity 原生插件清单（v1.3.0，支持 agy plugin install）
-├── install.sh                                      # 一键全局安装至 ~/.gemini/config/skills/（支持 AGY_SKILLS_DIR 覆盖）
-├── CHANGELOG.md                                    # 版本变更日志（1.0.0–1.3.0）
+├── plugin.json                                     # Antigravity 原生插件清单（v1.3.1，支持 agy plugin install & validate --strict）
+├── assets/
+│   └── logo.svg                                    # 128×128 双主题适配插件图标
+├── install.sh                                      # 独立全局 Skill 安装脚本（支持 AGY_SKILLS_DIR 覆盖）
+├── CHANGELOG.md                                    # 版本变更日志（1.0.0–1.3.1）
 ├── LICENSE                                         # MIT 开源许可证
 ├── .github/workflows/ci.yml                        # GitHub Actions CI（Python 3.10–3.12 回归测试与安装冒烟）
 └── skills/
@@ -101,7 +103,21 @@ python3 scripts/compile_book.py --ev-mode footnote --cited-only --formats md,doc
 
 ## 安装方法
 
-### 方式一：一键安装为全局 Skill（推荐，App 与 `agy` CLI 通用）
+### 方式一：作为 Antigravity 原生 Plugin 安装（推荐，`agy` CLI / App / IDE 通用）
+
+```bash
+git clone https://github.com/yangmingdizi/agy-social-science-monograph.git
+
+# 安装或覆盖更新插件（自动挂载内置 social-science-monograph Skill）
+agy plugin install ./agy-social-science-monograph
+
+# 严格模式校验插件清单与图标规范
+agy plugin validate ./agy-social-science-monograph --strict
+```
+
+> **提示**：请勿同时运行 `agy plugin install` 与下方的 `./install.sh`，以免在 `~/.gemini/config/plugins/` 与 `~/.gemini/config/skills/` 中产生同名 Skill 重复加载。
+
+### 方式二：仅安装为独立全局 Skill（不安装插件包）
 
 ```bash
 git clone https://github.com/yangmingdizi/agy-social-science-monograph.git
@@ -110,16 +126,6 @@ cd agy-social-science-monograph
 ```
 
 若 `agy` 正在运行，在输入框执行 `/skills reload` 即可热加载生效。
-
-### 方式二：作为 Antigravity Plugin 安装
-
-```bash
-# 从本地克隆目录安装插件
-agy plugin install ./agy-social-science-monograph
-
-# 验证插件格式
-agy plugin validate ./agy-social-science-monograph
-```
 
 ---
 

@@ -5,6 +5,18 @@ All notable changes to `agy-social-science-monograph` will be documented in this
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.3.1] - 2026-12-25
+
+### Added
+- Dual-theme `128x128` SVG plugin icon (`assets/logo.svg`) referenced via `"logo": "assets/logo.svg"` in `plugin.json`.
+- Strict Antigravity plugin manifest and skill hygiene assertions in `tests/test_skill_pipeline.py` (allowlisted `plugin.json` top-level keys, `<= 3` `suggestedPrompts`, logo asset existence, and removal of obsolete `get_skill_resources` references).
+
+### Changed
+- `plugin.json`: aligned with `agy plugin validate --strict` by removing the ignored top-level `"$schema"` key, trimming `suggestedPrompts` from 5 to 3 comprehensive starter prompts, and adding `"logo": "assets/logo.svg"`.
+- `skills/social-science-monograph/SKILL.md`: updated `<SKILL_DIR>` resolution to derive directly from the injected `SKILL.md` path (or CLI `[Skill directory: ...]`), added `Cwd` / `with_budget` guidance for `run_workflow`, and generalized resume wording across personal and Workspace/Team quota plans.
+- `skills/social-science-monograph/references/orchestration_templates.md`: upgraded the Phase 4 Dynamic Workflows template with explicit `Cwd` / `Args["book_dir"]` handling, unattended sandbox guidance, `tokens_used()` reporting, and optional `with_budget(...)` / `BudgetExceeded` guardrails.
+- `install.sh` & `README.md`: prioritized native `agy plugin install` + `agy plugin validate --strict` as the primary installation method and added a non-fatal warning in `install.sh` when a native plugin installation already exists under `~/.gemini/config/plugins/`.
+
 ## [1.3.0] - 2026-12-25
 
 ### Added

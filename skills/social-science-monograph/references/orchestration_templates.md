@@ -33,16 +33,23 @@
 
 **核心铁律**：绝对禁止在主对话窗口直接连续撰写多个小节！每一节必须在**独立的全新子会话上下文**中完成起草、定量脚本检测、三层语义与词性盲审、以及信息守恒精修，写完即释放上下文，依靠磁盘状态机传递记忆；多节之间必须**按 `order` 顺序推进**，前一节摘要落地后方可进入下一节。
 
-### 模式 A：Dynamic Workflows 脚本化流水线（用户触发 `/run-workflow` 时使用）
+### 模式 A：Dynamic Workflows 脚本化流水线（通过 `run_workflow` 工具或 `/run-workflow` 触发）
 
-当通过 `/run-workflow` 执行时，可基于以下 Python 编排骨架生成并保存 `scripts/write_book_workflow.py`（天然支持 5 小时额度耗尽后重跑续接，内含顺序执行、3 轮返修备份与 `--compare` 信息守恒/限定词漂移核验，以及失败熔断 `--mark-failed` 守卫）：
+调用 `run_workflow` 工具执行以下保存至 `<BOOK_DIR>/scripts/write_book_workflow.py` 的 Python 编排骨架（天然支持额度/预算暂停后重跑续接，内含顺序执行、3 轮返修备份与 `--compare` 信息守恒/限定词漂移核验，以及失败熔断 `--mark-failed` 守卫）：
+
+- **工作目录与参数约定**：当 `<BOOK_DIR>` 不是当前主工作区（`WORKSPACES[0]`）时，调用 `run_workflow` **必须显式传入 `Cwd="<BOOK_DIR>"`**（或在 `Args` 中传入 `book_dir`），示例：`run_workflow(ScriptPath="<BOOK_DIR>/scripts/write_book_workflow.py", Cwd="<BOOK_DIR>", Args={"max_sections": 5, "max_tokens": 2000000, "max_seconds": 3600}, Description="Draft and review pending monograph sections")`。
+- **无人值守沙盒注意**：`run_workflow` 在后台运行期间无法向用户弹窗请求权限审批；请确保书稿工程已通过 `init_book_project.py` 将 `scripts/` 与 `architecture/references/` 自包含地部署在 `<BOOK_DIR>` 内，使子 Agent 在标准沙盒中零弹窗执行。
 
 ```python
 import json
+import os
 import subprocess
 from pathlib import Path
 
 MAX_ATTEMPTS = 3
+WF_ARGS = args if "args" in globals() and isinstance(args, dict) else {}
+if WF_ARGS.get("book_dir"):
+    os.chdir(str(WF_ARGS["book_dir"]))
 
 REVIEW_SCHEMA = {
     "type": "object",
@@ -150,6 +157,8 @@ pending = [
     s for s in sections
     if s.get("status") != "done" or not Path(f"manuscript/{s['id']}.md").exists()
 ]
+if WF_ARGS.get("max_sections"):
+    pending = pending[: int(WF_ARGS["max_sections"])]
 log(f"Found {len(pending)}/{len(sections)} pending sections to produce.")
 
 
@@ -309,14 +318,31 @@ async def produce_one_section(sec):
     )
     subprocess.run(["git", "add", "manuscript/", "architecture/"], check=False)
     subprocess.run(["git", "commit", "-m", f"feat(manuscript): finalize {sid}"], check=False)
+    if "tokens_used" in globals():
+        log(f"[{sid}] Cumulative workflow tokens: {tokens_used().get('total_tokens', 0)}")
     return True
 
 
-for sec in pending:
-    ok = await produce_one_section(sec)
-    if not ok:
-        log(f"Halting sequential loop because {sec['id']} failed review gate (marked review_failed).")
-        break
+async def run_batch(scope=None):
+    for sec in pending:
+        ok = await produce_one_section(sec)
+        if not ok:
+            log(f"Halting sequential loop because {sec['id']} failed review gate (marked review_failed).")
+            break
+
+
+budget_kwargs = {}
+for key in ("max_tokens", "max_agents", "max_seconds"):
+    if WF_ARGS.get(key) is not None:
+        budget_kwargs[key] = int(WF_ARGS[key])
+
+if budget_kwargs and "with_budget" in globals():
+    try:
+        await with_budget(run_batch, **budget_kwargs)
+    except BudgetExceeded as exc:
+        log(f"Stopped gracefully on workflow budget limit ({exc}); completed sections are checkpointed on disk.")
+else:
+    await run_batch()
 ```
 
 ### 模式 B：标准主从子智能体循环（在常规对话或 `/goal` 中直接由主 Agent 调度）

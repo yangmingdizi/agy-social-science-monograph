@@ -133,6 +133,7 @@ class TestSkillPipeline(unittest.TestCase):
 
         self.assertLess(len(lines), 500, f"SKILL.md too long: {len(lines)} lines")
         self.assertLess(byte_len, 24000, f"SKILL.md too large: {byte_len} bytes")
+        self.assertNotIn("get_skill_resources", raw, "SKILL.md should not reference removed get_skill_resources tool")
 
         fm = parse_simple_frontmatter(raw)
         self.assertIn("name", fm, "SKILL.md frontmatter missing 'name'")
@@ -164,6 +165,27 @@ class TestSkillPipeline(unittest.TestCase):
         plugin_path = REPO_ROOT / "plugin.json"
         self.assertTrue(plugin_path.exists(), "Missing plugin.json")
         plugin = json.loads(plugin_path.read_text(encoding="utf-8"))
+        allowed_plugin_keys = {
+            "name",
+            "description",
+            "logo",
+            "suggestedPrompts",
+            "displayName",
+            "version",
+            "author",
+            "homepage",
+            "repository",
+            "disabled",
+        }
+        unknown_keys = set(plugin.keys()) - allowed_plugin_keys
+        self.assertEqual(unknown_keys, set(), f"Unsupported plugin.json top-level keys: {unknown_keys}")
+        prompts = plugin.get("suggestedPrompts", [])
+        self.assertIsInstance(prompts, list)
+        self.assertGreaterEqual(len(prompts), 1, "plugin.json should define at least 1 suggestedPrompt")
+        self.assertLessEqual(len(prompts), 3, f"plugin.json suggestedPrompts exceeds Antigravity limit of 3: {len(prompts)}")
+        logo_rel = plugin.get("logo", "")
+        self.assertEqual(logo_rel, "assets/logo.svg", f"Expected plugin.json logo 'assets/logo.svg', got {logo_rel!r}")
+        self.assertTrue((REPO_ROOT / logo_rel).exists(), f"Missing plugin logo file: {logo_rel}")
         ver = plugin.get("version", "")
         self.assertRegex(ver, r"^\d+\.\d+\.\d+$", f"plugin.json version is not valid SemVer: {ver!r}")
         self.assertGreaterEqual(

@@ -6,6 +6,12 @@ SKILL_SRC="${SCRIPT_DIR}/skills/social-science-monograph"
 GLOBAL_SKILLS_DIR="${AGY_SKILLS_DIR:-${HOME}/.gemini/config/skills}"
 TARGET_DIR="${GLOBAL_SKILLS_DIR}/social-science-monograph"
 
+if [[ -z "${AGY_SKILLS_DIR:-}" && -f "${HOME}/.gemini/config/plugins/social-science-monograph/plugin.json" ]]; then
+  echo "⚠️  [warn] Native plugin already installed at ${HOME}/.gemini/config/plugins/social-science-monograph."
+  echo "    Installing a standalone copy into ${TARGET_DIR} as well may cause duplicate skill discovery."
+  echo "    Prefer updating the plugin directly via: agy plugin install ."
+fi
+
 mkdir -p "${GLOBAL_SKILLS_DIR}"
 rm -rf "${TARGET_DIR}"
 cp -R "${SKILL_SRC}" "${TARGET_DIR}"
