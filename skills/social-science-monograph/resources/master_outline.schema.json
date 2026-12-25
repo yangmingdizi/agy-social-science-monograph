@@ -17,6 +17,11 @@
       "default": "academic",
       "description": "Proofreading compliance profile: academic (default) or cn-press (strict Mainland publishing rules)."
     },
+    "terminology_presets": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "Active terminology preset names under architecture/terminology_presets/ or skill resources (default: general_cn_policy, eco_energy_regional)."
+    },
     "volumes": {
       "type": "array",
       "items": {

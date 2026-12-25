@@ -20,16 +20,24 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
+SCRIPT_DIR = Path(__file__).resolve().parent
+if str(SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPT_DIR))
+
+import md_utils  # noqa: E402
+
 EXTS = {".md", ".txt"}
 
-CJK_RE = re.compile(r"[\u4e00-\u9fff]")
-YAML_FRONTMATTER_RE = re.compile(r"\A---[ \t]*\r?\n.*?\r?\n---[ \t]*(?:\r?\n|\Z)", re.S)
-FENCE_OPEN_RE = re.compile(r"^([ \t]*)(`{3,}|~{3,})")
-BLOCKQUOTE_LINE_RE = re.compile(r"^[ \t]*>.*$")
-HEADING_LINE_RE = re.compile(r"^[ \t]{0,3}#{1,6}[ \t]+")
-TABLE_LINE_RE = re.compile(r"^[ \t]*\|")
-LIST_LINE_RE = re.compile(r"^[ \t]*(?:[-*+]|\d+[.)、]|[（(]\d+[)）])[ \t]+")
+CJK_RE = md_utils.CJK_RE
+YAML_FRONTMATTER_RE = md_utils.YAML_FRONTMATTER_RE
+FENCE_OPEN_RE = md_utils.FENCE_OPEN_RE
+BLOCKQUOTE_LINE_RE = md_utils.BLOCKQUOTE_LINE_RE
+HEADING_LINE_RE = md_utils.HEADING_LINE_RE
+TABLE_LINE_RE = md_utils.TABLE_LINE_RE
+LIST_LINE_RE = md_utils.LIST_LINE_RE
 BOLD_LEAD_LIST_RE = re.compile(r"^[ \t]*(?:[-*+]|\d+[.)])[ \t]+\*\*[^*\n]+\*\*[ \t]*[：:]")
+PARA_GAP_RE = re.compile(r"\r?\n[ \t]*\r?\n")
+_B05_SENT_BOUNDARY = "。！？!?；\n"
 
 # Tier A: Zero-risk summary/filler cliches and non-academic colloquial/corporate buzzwords.
 TIER_A_CLICHES = [
@@ -150,14 +158,13 @@ TIER_B_REGEX = {
 B05_TRIGGER_RE = re.compile(
     r"有学者(?:指出|认为)|研究(?:表明|显示)|普遍认为|众所周知"
 )
-# Matches scholarly citations nearby (EV tag, numeric footnote, or parenthetical with year/comma/source marker).
+# Matches scholarly citations nearby (EV tag, numeric footnote, or parenthetical with year/source marker).
 NEARBY_CITATION_RE = re.compile(
     r"\[EV-[A-Za-z0-9_-]+\]"
     r"|\[\^[^\]]+\]"
     r"|\[\d+(?:[-,，\s]+\d+)*\]"
-    r"|（[^（）\n]{1,80}(?:\d{4}|et\s+al\.?|见|引自|转引|同上|第\d+页|卷|期)[^（）\n]{0,40}）"
-    r"|\([^()\n]{1,80}(?:\d{4}|et\s+al\.?|see|cited|p{1,2}\.)[^()\n]{0,40}\)"
-    r"|（[^（）\n]{1,24}[，,][^（）\n]{1,24}）"
+    r"|（[^（）\n]{0,80}(?:\d{4}|et\s+al\.?|详见|参见|见|引自|转引|同上|第\d+页|卷|期)[^（）\n]{0,40}）"
+    r"|\([^()\n]{0,80}(?:\d{4}|et\s+al\.?|see|cited|p{1,2}\.)[^()\n]{0,40}\)"
 )
 
 CONNECTOR_RE = re.compile(r"因此|然而|此外|与此同时|换言之|事实上|进一步而言")
@@ -188,7 +195,7 @@ POS_COLLOC_RE = re.compile(
     r"(?P<obj_b>[^，。！？；：、（）()《》“”「」『』\s]{2,14})"
 )
 
-CLAUSE_SPLIT_RE = re.compile(r"[，。！？；：、（）()《》【】\n]+")
+CLAUSE_SPLIT_RE = re.compile(r"(?:——|……|[，。！？；：、（）()《》【】—\n])+")
 SENT_SPLIT_RE = re.compile(r"[。！？!?]+")
 
 CAND_CAPS = {
@@ -200,16 +207,7 @@ CAND_CAPS = {
 }
 
 # Patterns protected during typography / straight-quote checks and fixing
-PROTECT_NON_PROSE_RE = re.compile(
-    r"<!--.*?-->"
-    r"|!\[[^\]]*\]\([^)\n]*\)"
-    r"|\[[^\]]*\]\([^)\n]*\)"
-    r"|^[ \t]*\[[^\]]+\]:[ \t]*\S+.*$"
-    r"|<https?://[^>\n]+>"
-    r"|</?[A-Za-z][A-Za-z0-9-]*(?:\s+[^>\n]*)?/?>"
-    r"|https?://[^\s<>)\]]+",
-    re.S | re.M,
-)
+PROTECT_NON_PROSE_RE = md_utils.PROTECT_NON_PROSE_RE
 
 # Information conservation regexes
 EV_TAG_RE = re.compile(r"\[[^\]]*\bEV-[A-Za-z0-9_-]+[^\]]*\]")
@@ -229,12 +227,20 @@ UNIT_NUM_RE = re.compile(
     r"(?<!\d)\d+(?:\.\d+)?(?:万|亿|千|百|元|美元|人民币|人|户|家|个|项|次|倍|例|篇|卷|条|起|公里|千米|米|亩|吨|公斤|千克|小时|天|个月|周年|岁|名|位|种|类|层|座|所|批|笔|股|成)"
 )
 INT_TOKEN_RE = re.compile(r"(?<![A-Za-z0-9_.\-])\d{2,}(?![A-Za-z0-9_.\-])")
+CN_PCT_TOKEN_RE = re.compile(r"百分之[一二三四五六七八九十百零点]+")
+CN_FRAC_TOKEN_RE = re.compile(r"[一二三四五六七八九十]+分之[一二三四五六七八九十]+")
+CN_NUM_UNIT_RE = re.compile(
+    r"[二三四五六七八九十百千万两半][一二三四五六七八九十百千万零]*(?:个月|小时|部门|个|项|次|倍|成|例|篇|卷|条|起|户|家|人|名|位|年|天|册|座|县|镇|村|省|市)"
+)
+EPISTEMIC_QUALIFIER_RE = re.compile(
+    r"并非全部|未必全部|不超过|可能|或许|未必|尚未|据称|正在|计划|仅在|只在|至少|超过"
+)
 
 _WORD_CHAR_RE = re.compile(r"[A-Za-z0-9]")
 
 
-def count_cjk(text: str) -> int:
-    return len(CJK_RE.findall(text))
+def count_cjk(text: str, mask_structure: bool = False) -> int:
+    return md_utils.count_cjk(text, mask_structure=mask_structure)
 
 
 def _blank_preserving_newlines(segment: str) -> str:
@@ -253,159 +259,13 @@ def _excerpt_around(text: str, start: int, end: int, pad: int = 18) -> str:
     return snippet
 
 
-def _mask_frontmatter_and_code(text: str) -> str:
-    """Mask YAML frontmatter, fenced code blocks, and inline code spans preserving offsets/newlines."""
-    chars = list(text)
-    n = len(chars)
-
-    # 1. YAML frontmatter
-    m_yaml = YAML_FRONTMATTER_RE.match(text)
-    if m_yaml:
-        for i in range(m_yaml.start(), m_yaml.end()):
-            if chars[i] != "\n":
-                chars[i] = " "
-
-    # 2. Fenced code blocks (line-by-line tracking)
-    pos = 0
-    fence_char = ""
-    fence_len = 0
-    for line in text.splitlines(keepends=True):
-        stripped_end = line.rstrip("\r\n")
-        if fence_len == 0:
-            m_open = FENCE_OPEN_RE.match(stripped_end)
-            if m_open:
-                fence_str = m_open.group(2)
-                fence_char = fence_str[0]
-                fence_len = len(fence_str)
-                for i in range(pos, pos + len(stripped_end)):
-                    if chars[i] != "\n":
-                        chars[i] = " "
-        else:
-            for i in range(pos, pos + len(stripped_end)):
-                if chars[i] != "\n":
-                    chars[i] = " "
-            m_close = re.match(
-                rf"^[ \t]*{re.escape(fence_char)}{{{fence_len},}}[ \t]*$",
-                stripped_end,
-            )
-            if m_close:
-                fence_len = 0
-                fence_char = ""
-        pos += len(line)
-
-    # 3. Inline code spans (supports variable backtick counts; stays within non-blank text)
-    i = 0
-    while i < n:
-        if chars[i] == "`":
-            j = i
-            while j < n and chars[j] == "`":
-                j += 1
-            tick_len = j - i
-            close_pat = "`" * tick_len
-            k = j
-            found = -1
-            while k <= n - tick_len:
-                if chars[k] == "\n" and k + 1 < n and chars[k + 1] == "\n":
-                    break
-                if "".join(chars[k : k + tick_len]) == close_pat:
-                    # Ensure exact run length
-                    after = k + tick_len
-                    if after >= n or chars[after] != "`":
-                        found = after
-                        break
-                    while k < n and chars[k] == "`":
-                        k += 1
-                    continue
-                k += 1
-            if found != -1:
-                for p in range(i, found):
-                    if chars[p] != "\n":
-                        chars[p] = " "
-                i = found
-                continue
-            i = j
-            continue
-        i += 1
-
-    return "".join(chars)
-
-
-def _mask_blockquotes(text: str) -> str:
-    """Mask Markdown '>' blockquote lines preserving newlines and offsets."""
-    out = []
-    for line in text.splitlines(keepends=True):
-        nl_len = 2 if line.endswith("\r\n") else (1 if line.endswith(("\n", "\r")) else 0)
-        body = line[:-nl_len] if nl_len else line
-        ending = line[len(body) :]
-        if BLOCKQUOTE_LINE_RE.match(body):
-            out.append(" " * len(body) + ending)
-        else:
-            out.append(line)
-    return "".join(out)
-
-
-def _mask_html_and_links(text: str) -> str:
-    """Mask HTML tags/comments, markdown link targets, and URLs preserving offsets/newlines."""
-    chars = list(text)
-    for m in PROTECT_NON_PROSE_RE.finditer(text):
-        for i in range(m.start(), m.end()):
-            if chars[i] != "\n":
-                chars[i] = " "
-    return "".join(chars)
-
-
-def _mask_quoted_pairs(text: str, pair_map: dict[str, str]) -> str:
-    """Mask balanced quoted spans (e.g. “…” / 「…」 / 『…』) within paragraphs.
-
-    Paragraph-bounding guarantees an unclosed quote typo cannot swallow the rest of a chapter.
-    """
-    chars = list(text)
-    close_to_open = {v: k for k, v in pair_map.items()}
-    n = len(chars)
-    pos = 0
-    while pos < n:
-        # Find paragraph boundary (blank line)
-        m_gap = re.search(r"\r?\n[ \t]*\r?\n", text[pos:])
-        end = pos + m_gap.start() if m_gap else n
-        stacks: dict[str, list[int]] = {op: [] for op in pair_map}
-        spans: list[tuple[int, int]] = []
-        for idx in range(pos, end):
-            ch = chars[idx]
-            if ch in pair_map:
-                stacks[ch].append(idx)
-            elif ch in close_to_open:
-                op = close_to_open[ch]
-                if stacks[op]:
-                    start_idx = stacks[op].pop()
-                    spans.append((start_idx, idx + 1))
-        for s_idx, e_idx in spans:
-            for k in range(s_idx, e_idx):
-                if chars[k] != "\n":
-                    chars[k] = " "
-        pos = pos + m_gap.end() if m_gap else n
-    return "".join(chars)
-
-
-def mask_for_lexical_scan(text: str) -> str:
-    """Mask YAML frontmatter, fenced/inline code, HTML/links, > blockquotes, and “…”/「…」/『…』."""
-    masked = _mask_frontmatter_and_code(text)
-    masked = _mask_blockquotes(masked)
-    masked = _mask_html_and_links(masked)
-    masked = _mask_quoted_pairs(masked, {"“": "”", "「": "」", "『": "』"})
-    return masked
-
-
-def mask_for_attribution_scan(text: str) -> str:
-    """Mask frontmatter/code/blockquotes/quotes, while preserving citations (…) / （…） / [EV-…]."""
-    masked = _mask_frontmatter_and_code(text)
-    masked = _mask_blockquotes(masked)
-    masked = _mask_quoted_pairs(masked, {"“": "”", "「": "」", "『": "』"})
-    return masked
-
-
-def mask_for_prose_structure(text: str) -> str:
-    """Mask YAML frontmatter and code spans/fences only (keeps prose, quotes, headings aligned)."""
-    return _mask_frontmatter_and_code(text)
+_mask_frontmatter_and_code = md_utils.mask_frontmatter_and_code
+_mask_blockquotes = md_utils.mask_blockquotes
+_mask_html_and_links = md_utils.mask_html_and_links
+_mask_quoted_pairs = md_utils.mask_quoted_pairs
+mask_for_lexical_scan = md_utils.mask_for_lexical_scan
+mask_for_attribution_scan = md_utils.mask_for_attribution_scan
+mask_for_prose_structure = md_utils.mask_for_prose_structure
 
 
 def load_workspace_blacklist(workspace: Path | None) -> list[str]:
@@ -657,37 +517,7 @@ def fix_straight_quotes(text: str) -> tuple[str, dict[str, Any]]:
 
 def _extract_prose_paragraphs(text: str) -> list[tuple[int, str]]:
     """Return [(start_line_no, joined_paragraph_text)] for non-code/non-heading/non-quote/non-list blocks."""
-    masked = mask_for_prose_structure(text)
-    blocks: list[tuple[int, str]] = []
-    cur: list[str] = []
-    cur_start = 0
-    cur_skip = False
-    for line_no, line in enumerate(masked.splitlines(), start=1):
-        raw_s = line.strip()
-        if not raw_s:
-            if cur and not cur_skip:
-                blocks.append((cur_start, "".join(cur)))
-            cur, cur_start, cur_skip = [], 0, False
-            continue
-        is_non_prose = bool(
-            HEADING_LINE_RE.match(line)
-            or BLOCKQUOTE_LINE_RE.match(line)
-            or TABLE_LINE_RE.match(line)
-            or LIST_LINE_RE.match(line)
-        )
-        if not cur:
-            cur_start = line_no
-            cur_skip = is_non_prose
-        elif is_non_prose:
-            if not cur_skip and cur:
-                blocks.append((cur_start, "".join(cur)))
-            cur, cur_start, cur_skip = [], 0, False
-            continue
-        if not cur_skip:
-            cur.append(raw_s)
-    if cur and not cur_skip:
-        blocks.append((cur_start, "".join(cur)))
-    return [(ln, body) for ln, body in blocks if count_cjk(body) > 0]
+    return md_utils.extract_prose_paragraphs(text, join_sep="")
 
 
 def _split_sentences(para: str) -> list[str]:
@@ -964,19 +794,40 @@ def _scan_tier_b_doc(
                     }
                 )
 
-    # B05_VAGUE_ATTRIBUTION (requires checking citation overlap within +-25 chars in same paragraph)
+    # B05_VAGUE_ATTRIBUTION (check citation within full enclosing sentence inside same paragraph,
+    # extending up to 16 chars past closing punctuation for post-period markers like [EV-001] or [^1])
+    para_bounds: list[tuple[int, int]] = []
+    cursor = 0
+    for gm in PARA_GAP_RE.finditer(attribution_masked):
+        if cursor < gm.start():
+            para_bounds.append((cursor, gm.start()))
+        cursor = gm.end()
+    if cursor < len(attribution_masked):
+        para_bounds.append((cursor, len(attribution_masked)))
+
+    p_idx = 0
     for m in B05_TRIGGER_RE.finditer(attribution_masked):
-        para_start = attribution_masked.rfind("\n\n", 0, m.start())
-        para_start = 0 if para_start == -1 else para_start + 2
-        para_end = attribution_masked.find("\n\n", m.end())
-        para_end = len(attribution_masked) if para_end == -1 else para_end
-        win_start = max(para_start, m.start() - 25)
-        win_end = min(para_end, m.end() + 25)
+        while p_idx < len(para_bounds) and para_bounds[p_idx][1] <= m.start():
+            p_idx += 1
+        if p_idx >= len(para_bounds):
+            break
+        para_start, para_end = para_bounds[p_idx]
         para_text = attribution_masked[para_start:para_end]
-        rel_win_start = win_start - para_start
-        rel_win_end = win_end - para_start
+        rel_s = m.start() - para_start
+        rel_e = m.end() - para_start
+        sent_start = 0
+        for pos in range(rel_s - 1, -1, -1):
+            if para_text[pos] in _B05_SENT_BOUNDARY:
+                sent_start = pos + 1
+                break
+        sent_end = len(para_text)
+        for pos in range(rel_e, len(para_text)):
+            if para_text[pos] in _B05_SENT_BOUNDARY:
+                sent_end = pos + 1
+                break
+        win_end = min(len(para_text), sent_end + 16)
         has_citation = any(
-            not (cm.end() <= rel_win_start or cm.start() >= rel_win_end)
+            not (cm.end() <= sent_start or cm.start() >= win_end)
             for cm in NEARBY_CITATION_RE.finditer(para_text)
         )
         if not has_citation:
@@ -1351,7 +1202,7 @@ def audit_path(
 
 
 def _extract_info_tokens(text: str) -> dict[str, Counter[str]]:
-    """Extract verifiable anchors (years, percentages, numbers, citations) for conservation auditing."""
+    """Extract verifiable anchors (years, percentages, numbers, Chinese numerals, qualifiers, citations)."""
     # Exclude YAML frontmatter and code fences/inline code so formatting metadata isn't treated as prose facts.
     cleaned = mask_for_prose_structure(text)
 
@@ -1362,7 +1213,7 @@ def _extract_info_tokens(text: str) -> dict[str, Counter[str]]:
         for eid in EV_ID_RE.findall(m.group(0)):
             ev_ids[eid] += 1
 
-    # Blank out EV tags before extracting author-year and numeric tokens
+    # Blank out EV tags before extracting author-year, numeric, and qualifier tokens
     chars = list(cleaned)
     for s, e in ev_spans:
         for i in range(s, e):
@@ -1370,12 +1221,23 @@ def _extract_info_tokens(text: str) -> dict[str, Counter[str]]:
                 chars[i] = " "
     no_ev = "".join(chars)
 
+    consumed: list[tuple[int, int]] = []
+
+    # Percentages (extract before consuming citation parentheses so parenthetical % values are retained)
+    percentages: Counter[str] = Counter()
+    for m in PCT_TOKEN_RE.finditer(no_ev):
+        tok = re.sub(r"\s+", "", m.group(0)).replace("％", "%")
+        percentages[tok] += 1
+        consumed.append((m.start(), m.end()))
+
+    # Parenthetical author-year citations (consume span so citation years aren't double-counted in years)
     author_year: Counter[str] = Counter()
     for rx in (CN_PAREN_CIT_RE, EN_PAREN_CIT_RE):
         for m in rx.finditer(no_ev):
             inner = m.group(1).strip()
             if not CIT_YEAR_RE.search(inner):
                 continue
+            consumed.append((m.start(), m.end()))
             # Split compound citations on semicolons so rearranging them won't cause false positives
             parts = [p.strip() for p in re.split(r"[；;]", inner) if p.strip()]
             for part in parts:
@@ -1383,18 +1245,10 @@ def _extract_info_tokens(text: str) -> dict[str, Counter[str]]:
                     norm = re.sub(r"\s+", "", part).replace(",", "，")
                     author_year[norm] += 1
 
-    # Percentages
-    percentages: Counter[str] = Counter()
-    consumed: list[tuple[int, int]] = []
-    for m in PCT_TOKEN_RE.finditer(no_ev):
-        tok = re.sub(r"\s+", "", m.group(0)).replace("％", "%")
-        percentages[tok] += 1
-        consumed.append((m.start(), m.end()))
-
     # Years
     years: Counter[str] = Counter()
     for m in YEAR_TOKEN_RE.finditer(no_ev):
-        if any(s <= m.start() and m.end() <= e for s, e in consumed):
+        if any(not (m.end() <= s or m.start() >= e) for s, e in consumed):
             continue
         raw_y = m.group(1)
         years[raw_y] += 1
@@ -1414,10 +1268,26 @@ def _extract_info_tokens(text: str) -> dict[str, Counter[str]]:
             numbers[norm] += 1
             consumed.append((m.start(), m.end()))
 
+    # Substantive Chinese numeral quantities (percentages, fractions, numeral+unit; skip 一* generic determiners)
+    chinese_numerals: Counter[str] = Counter()
+    for rx in (CN_PCT_TOKEN_RE, CN_FRAC_TOKEN_RE, CN_NUM_UNIT_RE):
+        for m in rx.finditer(no_ev):
+            if any(not (m.end() <= s or m.start() >= e) for s, e in consumed):
+                continue
+            chinese_numerals[m.group(0)] += 1
+            consumed.append((m.start(), m.end()))
+
+    # Epistemic / scope qualifiers (advisory drift check; longer phrases ordered before substrings)
+    epistemic_qualifiers: Counter[str] = Counter(
+        m.group(0) for m in EPISTEMIC_QUALIFIER_RE.finditer(no_ev)
+    )
+
     return {
         "years": years,
         "percentages": percentages,
         "numbers": numbers,
+        "chinese_numerals": chinese_numerals,
+        "epistemic_qualifiers": epistemic_qualifiers,
         "citations_author_year": author_year,
         "citations_ev": ev_ids,
     }
@@ -1461,20 +1331,25 @@ def compare_texts(
     miss_years, add_years = _year_diff(b_tok["years"], a_tok["years"])
     miss_pct, add_pct = _counter_diff(b_tok["percentages"], a_tok["percentages"])
     miss_num, add_num = _counter_diff(b_tok["numbers"], a_tok["numbers"])
+    miss_cn_num, add_cn_num = _counter_diff(b_tok["chinese_numerals"], a_tok["chinese_numerals"])
+    miss_qual, add_qual = _counter_diff(
+        b_tok["epistemic_qualifiers"], a_tok["epistemic_qualifiers"]
+    )
     miss_cit_ay, add_cit_ay = _counter_diff(
         b_tok["citations_author_year"], a_tok["citations_author_year"]
     )
     miss_cit_ev, add_cit_ev = _counter_diff(b_tok["citations_ev"], a_tok["citations_ev"])
 
+    fact_miss_groups = (miss_years, miss_pct, miss_num, miss_cn_num, miss_cit_ay, miss_cit_ev)
     total_disappeared = sum(
         1
-        for group in (miss_years, miss_pct, miss_num, miss_cit_ay, miss_cit_ev)
+        for group in fact_miss_groups
         for item in group
         if item["after"] == 0
     )
     total_decreased = sum(
         1
-        for group in (miss_years, miss_pct, miss_num, miss_cit_ay, miss_cit_ev)
+        for group in fact_miss_groups
         for item in group
         if item["after"] > 0
     )
@@ -1523,13 +1398,18 @@ def compare_texts(
         "missing_years": miss_years,
         "missing_percentages": miss_pct,
         "missing_numbers": miss_num,
+        "missing_chinese_numerals": miss_cn_num,
         "missing_citations_author_year": miss_cit_ay,
         "missing_citations_ev": miss_cit_ev,
         "added_years": add_years,
         "added_percentages": add_pct,
         "added_numbers": add_num,
+        "added_chinese_numerals": add_cn_num,
         "added_citations_author_year": add_cit_ay,
         "added_citations_ev": add_cit_ev,
+        "missing_epistemic_qualifiers": miss_qual,
+        "added_epistemic_qualifiers": add_qual,
+        "qualifier_drift_warn": len(miss_qual) > 0,
     }
 
     return {
@@ -1665,10 +1545,10 @@ def format_compare_report(comp: dict[str, Any], before_text: str = "", after_tex
     lines.append("")
 
     # Information Conservation Audit
-    lines.append("## 二、信息守恒审计（数字 / 年份 / 百分比 / 引文）")
+    lines.append("## 二、信息守恒审计（数字 / 年份 / 百分比 / 中文数量词 / 引文）")
     lines.append("")
     if ic["conservation_ok"]:
-        lines.append("PASS：改前全部年份、百分比、关键数字与引文锚点在改后稿中均完整保留。")
+        lines.append("PASS：改前全部年份、百分比、关键数字、中文数量词与引文锚点在改后稿中均完整保留。")
     else:
         lines.append(
             f"WARN：检测到信息流失风险（完全消失 {ic['total_disappeared']} 项，频次减少 {ic['total_decreased']} 项）。"
@@ -1679,6 +1559,7 @@ def format_compare_report(comp: dict[str, Any], before_text: str = "", after_tex
             ("missing_years", "缺失/减少年份"),
             ("missing_percentages", "缺失/减少百分比"),
             ("missing_numbers", "缺失/减少数字"),
+            ("missing_chinese_numerals", "缺失/减少中文数量词"),
         ]
         for key, label in labels:
             items = ic[key]
@@ -1688,6 +1569,16 @@ def format_compare_report(comp: dict[str, Any], before_text: str = "", after_tex
                     status = "完全消失" if it["after"] == 0 else f"减少 {it['before']}→{it['after']}"
                     lines.append(f"- `{it['token']}`（{status}）")
 
+    # Advisory epistemic / scope qualifier drift warning (does not hard-fail conservation_ok)
+    if ic.get("qualifier_drift_warn") or ic.get("missing_epistemic_qualifiers"):
+        lines.append("\n### 警示：认识论限定词减少（请 Reviewer #2 复核是否升级语气或扩大断言外延）")
+        lines.append(
+            "以下限定词/范围词在改后稿中减少或消失，请逐一核查是否发生如「可能→必然」「尚未→已经」「不超过→超过」等失真改写："
+        )
+        for it in ic.get("missing_epistemic_qualifiers", []):
+            status = "完全消失" if it["after"] == 0 else f"减少 {it['before']}→{it['after']}"
+            lines.append(f"- `{it['token']}`（{status}）")
+
     # Compact added summary
     added_total = sum(
         len(ic[k])
@@ -1695,6 +1586,7 @@ def format_compare_report(comp: dict[str, Any], before_text: str = "", after_tex
             "added_years",
             "added_percentages",
             "added_numbers",
+            "added_chinese_numerals",
             "added_citations_author_year",
             "added_citations_ev",
         )
@@ -1789,6 +1681,8 @@ def main() -> int:
             orig = f.read()
         fixed, stats = fix_straight_quotes(orig)
         out_path = Path(args.out) if args.out else target
+        if args.out:
+            out_path.parent.mkdir(parents=True, exist_ok=True)
         with out_path.open("w", encoding="utf-8", newline="") as f:
             f.write(fixed)
         payload = {"file": str(out_path), **stats}
@@ -1818,7 +1712,9 @@ def main() -> int:
         else:
             rendered = format_compare_report(comp, before_text=before_text, after_text=after_text)
         if args.out:
-            Path(args.out).write_text(rendered + ("" if rendered.endswith("\n") else "\n"), encoding="utf-8")
+            out_path = Path(args.out)
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            out_path.write_text(rendered + ("" if rendered.endswith("\n") else "\n"), encoding="utf-8")
             if not args.json:
                 ic = comp["information_conservation"]
                 print(
@@ -1842,7 +1738,9 @@ def main() -> int:
         rendered = format_report(result, max_hits=args.max_hits)
 
     if args.out:
-        Path(args.out).write_text(rendered + ("" if rendered.endswith("\n") else "\n"), encoding="utf-8")
+        out_path = Path(args.out)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(rendered + ("" if rendered.endswith("\n") else "\n"), encoding="utf-8")
         if not args.json:
             print(f"[AUDIT] 结果已写入 {args.out} | 纯汉字 {result['cjk_chars']} | 综合分 {result['score']}/100")
     else:

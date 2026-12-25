@@ -64,7 +64,20 @@
 
 ## 四、 第三维度：党政与政策术语规范核查（`terminology_norms`）
 
-除内置核心词表外，项目可在 `architecture/custom_terminology.json` 扩展区域/行业专用词典（格式：`{"rules": [{"pattern": "旧词", "canonical": "规范词", "note": "说明"}]}` 或简单键值对映射）。
+术语词表采用**模块化预设**设计（单一真相源位于 `resources/terminology_presets/*.json`，脚手架初始化时同步复制至工作区 `architecture/terminology_presets/`）：
+
+| 预设名 | 文件 | 涵盖范围 | 默认启用 |
+| :--- | :--- | :--- | :--- |
+| `general_cn_policy` | `terminology_presets/general_cn_policy.json` | 通用党政与高质量发展表述（`中国式现代化`、`新质生产力`、`高质量发展`、`全过程人民民主`、`共同富裕`、`“双碳”目标`、`“十四五”/“十五五”规划`） | 是 |
+| `eco_energy_regional` | `terminology_presets/eco_energy_regional.json` | 生态、能源与区域发展术语（`“两山”理念`、`氢能产业`、`“三区三线”` 及 `EOD模式`/`GEP核算`/`沙戈荒` 缩略语） | 是 |
+| `law_and_governance` | `terminology_presets/law_and_governance.json` | 法治与纪检治理术语（`法治国家/政府/社会/建设`、`执纪执法`、`刑事附带民事诉讼`） | 按需启用 |
+
+- **按需启停（`--presets` 与大纲持久化）**：可通过 CLI `--presets general_cn_policy,law_and_governance`（或 `--presets none` 禁用全部内置预设）临时指定，也可在 `architecture/02_master_outline.json` 的 `"terminology_presets"` 数组中持久化配置。
+- **工作区扩展与关闭项（`architecture/custom_terminology.json`）**：支持在 `rules` 中追加区域/行业自定义规则，在 `acronym_expansions` 中登记领域缩略语（`{"abbr", "full_zh", "canonical"}`），并通过 **`disabled_patterns`** 数组精准豁免/停用不需要的预设规则（匹配 `pattern` 或 `canonical`）。
+- **跨章缩略语首现展开追踪**：多文件/全书扫描按大纲章节 `order` 顺序维护 `expanded_acronyms` 集合；`EOD模式`、`GEP核算`、`沙戈荒` 等缩略语一旦在较前章节出现过中文全称（如 `生态环境导向的开发`），后续章节再简称不再重复误报。
+- **直接引语与长书名号豁免**：对 `“十四五”/“十五五”规划` 与 `“三区三线”` 规则（`scan_keep_quotes: true`），位于平衡双引号 `“…”`/`「…」`/`『』` 或 `>` 引用块内的一手材料自动豁免，仅拦截作者正文中的裸写简称；法规与规划全称检测采用段落级嵌套 `《…》` 平衡扫描，避免超长文件名误报。
+
+默认核心对照表（由 `general_cn_policy` 与 `eco_energy_regional` 提供）：
 
 | 常见错误 / 不规范简称 | 规范表述 | 备注 |
 | :--- | :--- | :--- |
@@ -76,8 +89,8 @@
 | 均等富裕 / 共同富庶 | 扎实推动共同富裕 / 共同富裕 | 避免误写 |
 | 双碳战略 | 碳达峰碳中和目标 / “双碳”目标 | 非官方表述勿用“战略” |
 | 氢气产业 | 氢能产业 | 勿混用 |
-| 十四五规划 / 十五五规划 / 三区三线（裸写） | “十四五”规划 / “十五五”规划 / “三区三线” | 规划简称须加全角引号 |
-| EOD模式 / GEP核算 / 沙戈荒（首现无全称） | 生态环境导向的开发（EOD）模式 / 生态系统生产总值（GEP）核算 / 沙漠、戈壁、荒漠地区（“沙戈荒”） | 本节首次出现须展开全称 |
+| 十四五规划 / 十五五规划 / 三区三线（正文裸写） | “十四五”规划 / “十五五”规划 / “三区三线” | 规划简称须加全角引号；直接引语与引用块豁免 |
+| EOD模式 / GEP核算 / 沙戈荒（首现无全称） | 生态环境导向的开发（EOD）模式 / 生态系统生产总值（GEP）核算 / 沙漠、戈壁、荒漠地区（“沙戈荒”） | 跨章追踪：首次出现须展开全称 |
 
 ---
 
@@ -117,7 +130,7 @@
 
 ## 八、 综合审校报告标准模板
 
-运行 `python3 scripts/press_proofread.py <目标路径> [--press-check] [--check-duplicates] --out release/editorial_proofreading_report.md` 将自动生成以下五维汇总报告结构：
+运行 `python3 scripts/press_proofread.py <目标路径> [--press-check] [--presets general_cn_policy,law_and_governance] [--max-hits 0] [--check-duplicates] --out release/editorial_proofreading_report.md` 将自动生成以下五维汇总报告结构。多文件聚合时先全量统计 `counts` 再做展示截断，且**`political_safety` 的 `🔴高风险` 条目永不截断**；其余维度若触发展示上限会在报告中注明截断数量，传入 `--max-hits 0` 可输出全部明细：
 
 ```text
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━

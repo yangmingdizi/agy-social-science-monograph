@@ -24,14 +24,16 @@ from pathlib import Path
 from typing import Any
 
 SCRIPT_DIR = Path(__file__).resolve().parent
+SKILL_ROOT = SCRIPT_DIR.parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 import audit_chinese_prose as acp  # noqa: E402
+import md_utils  # noqa: E402
 
-CJK_RE = acp.CJK_RE
-HEADING_RE = re.compile(r"^[ \t]{0,3}(#{1,6})[ \t]+(.+?)[ \t]*$")
-SUBHEADING_H3_H6_RE = re.compile(r"^[ \t]{0,3}#{3,6}[ \t]+")
+CJK_RE = md_utils.CJK_RE
+HEADING_RE = md_utils.HEADING_PARSE_RE
+SUBHEADING_H3_H6_RE = md_utils.SUBHEADING_H3_H6_RE
 EV_ID_RE = re.compile(r"EV-[A-Za-z0-9_-]+")
 
 # ---------------------------------------------------------------------------
@@ -76,6 +78,11 @@ POLITICAL_RULES: list[tuple[str, str, bool, str, str]] = [
     (r"雾霾", "low", False, "大气污染 / 重污染天气", "正式政策与生态文明报告建议使用“大气污染”。"),
 ]
 
+COMPILED_POLITICAL_RULES: list[tuple[re.Pattern[str], str, bool, str, str]] = [
+    (re.compile(pat), risk, acad_active, suggestion, note)
+    for pat, risk, acad_active, suggestion, note in POLITICAL_RULES
+]
+
 # ---------------------------------------------------------------------------
 # Dimension 2: Monograph-specific AI traces (changan ai-trace-removal.md)
 # ---------------------------------------------------------------------------
@@ -93,26 +100,12 @@ TRANSITION_CLICHE_TERMS = ["由此可见", "不难发现", "总体而言", "在�
 VAGUE_POLICY_VERBS_RE = re.compile(r"助力|打造")
 
 # ---------------------------------------------------------------------------
-# Dimension 3: Policy & party-government terminology norms
+# Dimension 3: Policy & party-government terminology norms (modular presets)
 # ---------------------------------------------------------------------------
-TERMINOLOGY_RULES: list[tuple[str, str, str]] = [
-    (r"中国特色现代化", "中国式现代化", "旧表述，须统一为“中国式现代化”。"),
-    (r"新型质态生产力|新型生产力", "新质生产力", "政策核心术语不准确，须统一为“新质生产力”。"),
-    (r"绿山理念|两山理论", "“绿水青山就是金山银山”理念 / “两山”理念", "官方规范提法为“理念”，不可写“两山理论”或“绿山理念”。"),
-    (r"高品质发展", "高质量发展", "官方规范表述为“高质量发展”。"),
-    (r"全程民主", "全过程人民民主", "不可省略为“全程民主”。"),
-    (r"均等富裕|共同富庶", "扎实推动共同富裕 / 共同富裕", "须使用官方规范表述“共同富裕”。"),
-    (r"双碳战略", "碳达峰碳中和目标 / “双碳”目标", "官方规范用“目标”而非“双碳战略”。"),
-    (r"氢气产业", "氢能产业", "产业政策口径统一为“氢能产业”。"),
-    (r"(?<![“\"《「])(?:十四五|十五五)规划", "“十四五”规划 / “十五五”规划", "规划简称须加引号。"),
-    (r"(?<![“\"「])三区三线(?![”\"」])", "“三区三线”", "核心规划概念须加引号（首次出现建议展开三区与三线）。"),
-]
-
-ACRONYM_EXPANSIONS: list[tuple[str, str, str]] = [
-    ("EOD模式", "生态环境导向的开发", "生态环境导向的开发（EOD）模式"),
-    ("GEP核算", "生态系统生产总值", "生态系统生产总值（GEP）核算"),
-    ("沙戈荒", "沙漠、戈壁、荒漠", "沙漠、戈壁、荒漠地区（“沙戈荒”）"),
-]
+# Single source of truth lives in resources/terminology_presets/*.json
+DEFAULT_PRESETS: list[str] = ["general_cn_policy", "eco_energy_regional"]
+TERMINOLOGY_RULES: list[tuple[str, str, str]] = []
+ACRONYM_EXPANSIONS: list[tuple[str, str, str]] = []
 
 # ---------------------------------------------------------------------------
 # Dimension 4: Logic, structure, policy recommendations & epilogue
@@ -123,10 +116,33 @@ CAUSAL_MECHANISM_CUE_RE = re.compile(r"因为|由于|机制|激励|约束|导致
 
 POLICY_HEADING_CUE_RE = re.compile(r"政策建议|对策建议|改革建议|治理对策|制度建议|路径选择|推进路径")
 POLICY_SLOGAN_RE = re.compile(r"加强顶层设计|健全法律法规|深化体制改革|加大宣传力度|完善体制机制")
+NON_AGENCY_WORDS_RE = re.compile(
+    r"全局|局部|内部|外部|全部|部分|大局|布局|格局|结局|破局|困局|变局|时局|残局|开局|终局|"
+    r"干部|头部|底部|中部|东部|西部|南部|北部|深部|"
+    r"有关部门|相关部门|各部门|本部门|多部门|跨部门|两部门|三部门|部委|部门|"
+    r"部署|部位|部落|部队|办法|办理|举办|创办|开办|承办|督办|置办|采办|经办|查办|"
+    r"包办|协办|操办|申办|停办|试办|局面|局势|局限|委托|委派|委任|原委|委屈|委婉|委曲|委靡"
+)
 POLICY_CONCRETE_CUE_RE = re.compile(
-    r"由[^\s，。；]{1,12}(?:负责|牵头|统筹|执行)|部|委|厅|局|财政|政府|法院|人大|企业|协会|街道|乡镇|"
+    r"由[^\s，。；]{1,12}(?:负责|牵头|统筹|执行)|"
+    r"国务院|财政|地方政府|县政府|市政府|省政府|法院|人大|企业|协会|街道|乡镇|村委会|"
     r"20\d{2}年|年前|年内|月底|季度|分阶段|试点|预算|专项债|考核|问责|补贴|税率|立法|修订"
 )
+POLICY_AGENCY_RE = re.compile(
+    r"(?:(?:发展改革|生态环境|自然资源|民政|教育|卫健|卫生健康|住建|住房城乡建设|交通|交通运输|"
+    r"农业农村|水利|应急|应急管理|市场监管|工信|工业和信息化|科技|公安|司法|文旅|商务|审计|统计|"
+    r"税务|人社|医保|能源|林业|林草|发改|财政|组织|宣传|纪检|网信|数据|气象|海事|铁路|民航|邮政|药监|"
+    r"中央|地方|省|市|县|区)(?:部|委|厅|局|办|署)"
+    r"|(?<![有相各本多跨两三])[\u4e00-\u9fff]{2,6}(?:部|委|厅|局|办|署))"
+)
+
+
+def _has_concrete_policy_cue(sentence: str) -> bool:
+    """Return True if a policy-recommendation sentence specifies a concrete actor, agency, timeframe, or tool."""
+    if POLICY_CONCRETE_CUE_RE.search(sentence):
+        return True
+    stripped = NON_AGENCY_WORDS_RE.sub(" ", sentence)
+    return bool(POLICY_AGENCY_RE.search(stripped))
 
 EPILOGUE_HEADING_CUE_RE = re.compile(r"结语|结论与展望|研究结论|尾声")
 LIMITATION_CUE_RE = re.compile(r"局限|边界|不足|有待|未来研究|后续研究|未能覆盖|尚需")
@@ -157,7 +173,7 @@ def _snippet(text: str, start: int, end: int, pad: int = 18) -> str:
     return text[lo:hi].replace("\n", " ").strip()
 
 
-def _load_json(path: Path) -> dict[str, Any]:
+def _load_json(path: Path) -> Any:
     if not path.exists():
         return {}
     try:
@@ -166,28 +182,148 @@ def _load_json(path: Path) -> dict[str, Any]:
         return {}
 
 
-def _load_custom_terminology(workspace: Path | None) -> list[tuple[str, str, str]]:
-    if not workspace:
-        return []
-    path = workspace / "architecture" / "custom_terminology.json"
-    data = _load_json(path)
-    rules: list[tuple[str, str, str]] = []
-    entries = data.get("rules", data) if isinstance(data, dict) else data
-    if isinstance(entries, list):
-        for item in entries:
-            if not isinstance(item, dict):
-                continue
-            bad = str(item.get("pattern") or item.get("wrong") or "").strip()
-            good = str(item.get("canonical") or item.get("suggestion") or "").strip()
-            note = str(item.get("note") or "项目自定义术语规范。").strip()
-            if bad and good:
-                pat = bad if item.get("is_regex") else re.escape(bad)
-                rules.append((pat, good, note))
-    elif isinstance(entries, dict):
-        for bad, good in entries.items():
-            if bad and isinstance(good, str):
-                rules.append((re.escape(bad), good, "项目自定义术语规范。"))
-    return rules
+def _resolve_active_presets(
+    workspace: Path | None,
+    explicit_presets: list[str] | None = None,
+) -> list[str]:
+    if explicit_presets is not None:
+        raw: Any = explicit_presets
+    elif workspace:
+        outline = _load_json(workspace / "architecture" / "02_master_outline.json")
+        if isinstance(outline, dict) and "terminology_presets" in outline and outline["terminology_presets"] is not None:
+            op = outline["terminology_presets"]
+            if isinstance(op, list):
+                raw = op
+            elif isinstance(op, str):
+                raw = [] if op.strip().lower() in ("", "none") else [p.strip() for p in op.split(",") if p.strip()]
+            else:
+                raw = DEFAULT_PRESETS
+        else:
+            raw = DEFAULT_PRESETS
+    else:
+        raw = DEFAULT_PRESETS
+
+    seen: set[str] = set()
+    active: list[str] = []
+    for item in raw:
+        name = str(item).strip()
+        if not name or name.lower() == "none" or name in seen:
+            continue
+        seen.add(name)
+        active.append(name)
+    return active
+
+
+def _resolve_preset_path(name: str, workspace: Path | None) -> Path | None:
+    if "/" in name or "\\" in name or ".." in name:
+        return None
+    filename = name if name.endswith(".json") else f"{name}.json"
+    if workspace:
+        ws_path = workspace / "architecture" / "terminology_presets" / filename
+        if ws_path.is_file():
+            return ws_path
+    builtin_path = SKILL_ROOT / "resources" / "terminology_presets" / filename
+    if builtin_path.is_file():
+        return builtin_path
+    return None
+
+
+def _load_terminology_bundle(
+    workspace: Path | None,
+    explicit_presets: list[str] | None = None,
+) -> tuple[list[str], list[tuple[re.Pattern[str], str, str, bool]], list[tuple[str, str, str]]]:
+    """Load and compile terminology rules and acronym expansions from presets and custom_terminology.json."""
+    active_presets = _resolve_active_presets(workspace, explicit_presets)
+    raw_rules: list[tuple[str, str, str, str, bool]] = []
+    raw_acronyms: list[tuple[str, str, str]] = []
+
+    def _append_rule(item: dict[str, Any], default_note: str) -> None:
+        bad = str(item.get("pattern") or item.get("wrong") or "").strip()
+        good = str(item.get("canonical") or item.get("suggestion") or "").strip()
+        note = str(item.get("note") or default_note).strip()
+        if not (bad and good):
+            return
+        is_regex = bool(item.get("is_regex", False))
+        scan_keep_quotes = bool(item.get("scan_keep_quotes", False))
+        pat = bad if is_regex else re.escape(bad)
+        raw_rules.append((bad, pat, good, note, scan_keep_quotes))
+
+    def _append_acronym(item: dict[str, Any]) -> None:
+        abbr = str(item.get("abbr") or "").strip()
+        full_zh = str(item.get("full_zh") or "").strip()
+        canonical = str(item.get("canonical") or "").strip()
+        if abbr and full_zh and canonical:
+            raw_acronyms.append((abbr, full_zh, canonical))
+
+    # 1. Load active presets (workspace override takes precedence over built-in resources)
+    for preset_name in active_presets:
+        p_path = _resolve_preset_path(preset_name, workspace)
+        if not p_path:
+            print(f"[WARN] 未找到术语预设文件：{preset_name}.json", file=sys.stderr)
+            continue
+        pdata = _load_json(p_path)
+        if not isinstance(pdata, dict):
+            continue
+        for item in pdata.get("rules", []):
+            if isinstance(item, dict):
+                _append_rule(item, f"术语预设（{preset_name}）。")
+        for item in pdata.get("acronym_expansions", []):
+            if isinstance(item, dict):
+                _append_acronym(item)
+
+    # 2. Append workspace custom_terminology.json rules, acronym_expansions, and disabled_patterns
+    disabled_patterns: set[str] = set()
+    if workspace:
+        custom_path = workspace / "architecture" / "custom_terminology.json"
+        cdata = _load_json(custom_path)
+        if isinstance(cdata, dict):
+            raw_disabled = cdata.get("disabled_patterns", [])
+            if isinstance(raw_disabled, list):
+                disabled_patterns = {str(x).strip() for x in raw_disabled if str(x).strip()}
+            if "rules" in cdata:
+                entries = cdata["rules"]
+                if isinstance(entries, list):
+                    for item in entries:
+                        if isinstance(item, dict):
+                            _append_rule(item, "项目自定义术语规范。")
+                elif isinstance(entries, dict):
+                    for bad, good in entries.items():
+                        if bad and isinstance(good, str):
+                            raw_rules.append((str(bad), re.escape(str(bad)), good, "项目自定义术语规范。", False))
+            else:
+                for bad, good in cdata.items():
+                    if bad not in ("acronym_expansions", "disabled_patterns") and isinstance(good, str):
+                        raw_rules.append((str(bad), re.escape(str(bad)), good, "项目自定义术语规范。", False))
+            raw_custom_acronyms = cdata.get("acronym_expansions", [])
+            if isinstance(raw_custom_acronyms, list):
+                for item in raw_custom_acronyms:
+                    if isinstance(item, dict):
+                        _append_acronym(item)
+        elif isinstance(cdata, list):
+            for item in cdata:
+                if isinstance(item, dict):
+                    _append_rule(item, "项目自定义术语规范。")
+
+    compiled_rules: list[tuple[re.Pattern[str], str, str, bool]] = []
+    for raw_pat, pat, canonical, note, scan_keep_quotes in raw_rules:
+        if raw_pat in disabled_patterns or pat in disabled_patterns or canonical in disabled_patterns:
+            continue
+        try:
+            rx = re.compile(pat)
+        except re.error as exc:
+            print(f"[WARN] 无效术语正则 '{pat}': {exc}", file=sys.stderr)
+            continue
+        compiled_rules.append((rx, canonical, note, scan_keep_quotes))
+
+    filtered_acronyms: list[tuple[str, str, str]] = []
+    seen_abbrs: set[str] = set()
+    for abbr, full_zh, canonical in raw_acronyms:
+        if abbr in disabled_patterns or canonical in disabled_patterns or abbr in seen_abbrs:
+            continue
+        seen_abbrs.add(abbr)
+        filtered_acronyms.append((abbr, full_zh, canonical))
+
+    return active_presets, compiled_rules, filtered_acronyms
 
 
 def _resolve_profile(workspace: Path | None, explicit_profile: str | None) -> str:
@@ -195,41 +331,11 @@ def _resolve_profile(workspace: Path | None, explicit_profile: str | None) -> st
         return explicit_profile
     if workspace:
         outline = _load_json(workspace / "architecture" / "02_master_outline.json")
-        pf = outline.get("press_profile")
-        if pf in ("academic", "cn-press"):
-            return pf
+        if isinstance(outline, dict):
+            pf = outline.get("press_profile")
+            if pf in ("academic", "cn-press"):
+                return pf
     return "academic"
-
-
-def _iter_prose_paragraphs(text: str) -> list[tuple[int, str]]:
-    """Return (start_line, paragraph_text) for body paragraphs excluding YAML, fences, headings, tables, blockquotes."""
-    masked = acp.mask_for_prose_structure(text)
-    out: list[tuple[int, str]] = []
-    cur_lines: list[str] = []
-    cur_start = 1
-    for lineno, line in enumerate(masked.splitlines(), start=1):
-        s = line.strip()
-        if not s:
-            if cur_lines:
-                out.append((cur_start, "\n".join(cur_lines)))
-                cur_lines = []
-            continue
-        if (
-            HEADING_RE.match(line)
-            or acp.BLOCKQUOTE_LINE_RE.match(line)
-            or acp.TABLE_LINE_RE.match(line)
-            or acp.LIST_LINE_RE.match(line)
-        ):
-            if cur_lines:
-                out.append((cur_start, "\n".join(cur_lines)))
-                cur_lines = []
-            continue
-        if not cur_lines:
-            cur_start = lineno
-        cur_lines.append(s)
-    if cur_lines:
-        out.append((cur_start, "\n".join(cur_lines)))
-    return out
 
 
 def proofread_text(
@@ -238,36 +344,42 @@ def proofread_text(
     workspace: Path | None = None,
     profile: str = "academic",
     section_meta: dict[str, Any] | None = None,
-    max_hits: int = 15,
+    max_hits: int | None = 15,
+    presets: list[str] | None = None,
+    expanded_acronyms: set[str] | None = None,
 ) -> dict[str, Any]:
     """Run all 5 publishing-house editorial dimensions on a single document."""
     is_press = profile == "cn-press"
-    cjk_chars = len(CJK_RE.findall(acp.mask_for_prose_structure(text)))
+    unlimited = max_hits is None or max_hits <= 0
+    no_code_text = md_utils.mask_for_prose_structure(text)
+    cjk_chars = len(CJK_RE.findall(no_code_text))
 
     # Masked views:
     # - unquoted_prose: masks YAML, code, HTML/links, > blockquotes, and balanced quotes
     # - no_code_text: masks YAML and code only (for political_safety so we can tell in_quote)
-    # - no_code_no_links: masks YAML, code, HTML/links, > blockquotes (keeps quotes for orthography checks where appropriate)
-    unquoted_prose = acp.mask_for_lexical_scan(text)
-    no_code_text = acp.mask_for_prose_structure(text)
+    # - no_code_no_bq: masks YAML, code, > blockquotes, and HTML/links (keeps balanced quotes intact)
+    unquoted_prose = md_utils.mask_for_lexical_scan(text)
+    no_code_no_bq = md_utils.mask_html_and_links(md_utils.mask_blockquotes(no_code_text))
 
     # Identify concepts formally introduced in this section (exempt from definition_flood)
     exempt_def_terms: set[str] = set()
     section_id = (section_meta or {}).get("id") or Path(filename).stem
     if workspace:
         concepts_data = _load_json(workspace / "architecture" / "01_concept_dictionary.json")
-        for cobj in concepts_data.get("core_concepts", []):
-            if cobj.get("first_introduced_in") == section_id and cobj.get("term"):
-                exempt_def_terms.add(cobj["term"])
+        if isinstance(concepts_data, dict):
+            for cobj in concepts_data.get("core_concepts", []):
+                if isinstance(cobj, dict) and cobj.get("first_introduced_in") == section_id and cobj.get("term"):
+                    cleaned_term = str(cobj["term"]).strip()
+                    if cleaned_term:
+                        exempt_def_terms.add(cleaned_term)
 
     # ------------------------------------------------------------------
     # Dim 1: Political safety & publishing compliance
     # ------------------------------------------------------------------
     political_findings: list[dict[str, Any]] = []
-    for pat, risk, acad_active, suggestion, note in POLITICAL_RULES:
+    for rx, risk, acad_active, suggestion, note in COMPILED_POLITICAL_RULES:
         if not is_press and not acad_active:
             continue
-        rx = re.compile(pat)
         for m in rx.finditer(no_code_text):
             in_quote = unquoted_prose[m.start() : m.end()].strip() == ""
             political_findings.append(
@@ -283,7 +395,14 @@ def proofread_text(
                     "excerpt": _snippet(text, m.start(), m.end()),
                 }
             )
-    political_findings.sort(key=lambda x: ({"high": 0, "medium": 1, "low": 2}[x["risk"]], x["line"]))
+    political_findings.sort(
+        key=lambda x: (
+            {"high": 0, "medium": 1, "low": 2}[x["risk"]],
+            0 if not x["in_quote"] else 1,
+            x["file"],
+            x["line"],
+        )
+    )
 
     # ------------------------------------------------------------------
     # Dim 2: Monograph-specific AI traces
@@ -294,7 +413,7 @@ def proofread_text(
     def_hits = []
     for m in DEF_PATTERN_RE.finditer(unquoted_prose):
         term = (m.group("term") or m.group("term2") or "").strip("“”\"‘’ ")
-        if term in exempt_def_terms:
+        if any(term == ex or term.endswith(ex) or ex in term for ex in exempt_def_terms):
             continue
         def_hits.append({"line": _line_of(text, m.start()), "match": m.group(0), "excerpt": _snippet(text, m.start(), m.end())})
     if len(def_hits) >= 3:
@@ -398,13 +517,12 @@ def proofread_text(
     # Dim 3: Policy & party-government terminology norms
     # ------------------------------------------------------------------
     term_findings: list[dict[str, Any]] = []
-    # For quoted-plan checks we must inspect text with code/YAML/blockquotes masked (NOT quotes masked!).
-    no_code_no_bq = acp._mask_blockquotes(no_code_text)
-    no_code_no_bq = acp._mask_html_and_links(no_code_no_bq)
-    all_term_rules = TERMINOLOGY_RULES + _load_custom_terminology(workspace)
-    for pat, canonical, note in all_term_rules:
-        scan_buf = no_code_no_bq if ("十四五" in pat or "三区三线" in pat) else unquoted_prose
-        for m in re.finditer(pat, scan_buf):
+    active_presets, compiled_term_rules, active_acronyms = _load_terminology_bundle(workspace, presets)
+    for rx, canonical, note, scan_keep_quotes in compiled_term_rules:
+        scan_buf = no_code_no_bq if scan_keep_quotes else unquoted_prose
+        for m in rx.finditer(scan_buf):
+            if scan_keep_quotes and unquoted_prose[m.start() : m.end()].strip() == "":
+                continue
             term_findings.append(
                 {
                     "file": filename,
@@ -415,10 +533,16 @@ def proofread_text(
                     "excerpt": _snippet(text, m.start(), m.end()),
                 }
             )
-    # First-occurrence acronym/shorthand expansion checks
-    for abbr, full_zh, canonical in ACRONYM_EXPANSIONS:
+    # First-occurrence acronym/shorthand expansion checks (supports cross-chapter tracking)
+    for abbr, full_zh, canonical in active_acronyms:
+        if expanded_acronyms is not None and abbr in expanded_acronyms:
+            continue
+        if full_zh in no_code_text:
+            if expanded_acronyms is not None:
+                expanded_acronyms.add(abbr)
+            continue
         m_abbr = re.search(re.escape(abbr), unquoted_prose)
-        if m_abbr and full_zh not in no_code_text:
+        if m_abbr:
             term_findings.append(
                 {
                     "file": filename,
@@ -435,7 +559,7 @@ def proofread_text(
     # Dim 4: Logic, structure, policy recommendations & epilogue
     # ------------------------------------------------------------------
     logic_findings: list[dict[str, Any]] = []
-    paragraphs = _iter_prose_paragraphs(text)
+    paragraphs = md_utils.extract_prose_paragraphs(text, join_sep="\n")
     headings_text = " ".join(
         m.group(2) for ln in no_code_text.splitlines() if (m := HEADING_RE.match(ln))
     )
@@ -488,7 +612,7 @@ def proofread_text(
                 valid_ends = [e for e in next_ends if e != -1]
                 sent_end = min(valid_ends) + 1 if valid_ends else len(p_text)
                 sentence = p_text[sent_start:sent_end]
-                if not POLICY_CONCRETE_CUE_RE.search(sentence):
+                if not _has_concrete_policy_cue(sentence):
                     logic_findings.append(
                         {
                             "file": filename,
@@ -556,10 +680,7 @@ def proofread_text(
             }
         )
     for m in BARE_LAW_PLAN_RE.finditer(no_code_no_bq):
-        # Skip if immediately inside a guillemet pair
-        left_ctx = no_code_no_bq[max(0, m.start() - 12) : m.start()]
-        right_ctx = no_code_no_bq[m.end() : min(len(no_code_no_bq), m.end() + 4)]
-        if ("《" in left_ctx and "》" not in left_ctx) or (right_ctx.startswith("》") and "《" in left_ctx):
+        if md_utils.is_inside_guillemets(no_code_no_bq, m.start(), m.end()):
             continue
         ortho_findings.append(
             {
@@ -593,10 +714,27 @@ def proofread_text(
     else:
         publishability = "基本可出版"
 
+    full_dims = {
+        "political_safety": political_findings,
+        "ai_monograph_traces": ai_findings,
+        "terminology_norms": term_findings,
+        "logic_and_structure": logic_findings,
+        "orthography_and_punctuation": ortho_findings,
+    }
+    pol_limit = None if unlimited else max(max_hits, sum(1 for x in political_findings if x["risk"] == "high"))
+    sliced_dims = {
+        "political_safety": political_findings if pol_limit is None else political_findings[:pol_limit],
+        "ai_monograph_traces": ai_findings if unlimited else ai_findings[:max_hits],
+        "terminology_norms": term_findings if unlimited else term_findings[:max_hits],
+        "logic_and_structure": logic_findings if unlimited else logic_findings[:max_hits],
+        "orthography_and_punctuation": ortho_findings if unlimited else ortho_findings[:max_hits],
+    }
+
     return {
         "files": [filename],
         "file_count": 1,
         "profile": profile,
+        "terminology_presets": active_presets,
         "cjk_chars": cjk_chars,
         "assessment": {
             "political_safety_status": safety_status,
@@ -606,20 +744,10 @@ def proofread_text(
             "medium_risk": med_count,
             "low_risk": low_count,
         },
-        "counts": {
-            "political_safety": len(political_findings),
-            "ai_monograph_traces": len(ai_findings),
-            "terminology_norms": len(term_findings),
-            "logic_and_structure": len(logic_findings),
-            "orthography_and_punctuation": len(ortho_findings),
-        },
-        "dimensions": {
-            "political_safety": political_findings[:max_hits],
-            "ai_monograph_traces": ai_findings[:max_hits],
-            "terminology_norms": term_findings[:max_hits],
-            "logic_and_structure": logic_findings[:max_hits],
-            "orthography_and_punctuation": ortho_findings[:max_hits],
-        },
+        "counts": {k: len(v) for k, v in full_dims.items()},
+        "dimensions": sliced_dims,
+        "truncated": {k: len(full_dims[k]) > len(sliced_dims[k]) for k in full_dims},
+        "max_hits": max_hits,
         "duplicates": None,
     }
 
@@ -631,12 +759,13 @@ def _char_ngrams(s: str, n: int = 3) -> set[str]:
     return {clean[i : i + n] for i in range(len(clean) - n + 1)}
 
 
-def detect_duplicates(docs: list[tuple[str, str]], max_items: int = 30) -> dict[str, Any]:
+def detect_duplicates(docs: list[tuple[str, str]], max_items: int | None = 30) -> dict[str, Any]:
     """Detect near-duplicate paragraphs, repeated statistical claims, and repeated [EV-...] cases."""
+    lim = None if (max_items is None or max_items <= 0) else max_items
     # 1. Paragraphs >= 90 CJK chars across files (and non-adjacent within same file)
     paras: list[dict[str, Any]] = []
     for fname, text in docs:
-        for idx, (lineno, ptext) in enumerate(_iter_prose_paragraphs(text)):
+        for idx, (lineno, ptext) in enumerate(md_utils.extract_prose_paragraphs(text, join_sep="\n")):
             cjk = "".join(CJK_RE.findall(ptext))
             if len(cjk) >= 90:
                 paras.append(
@@ -655,6 +784,9 @@ def detect_duplicates(docs: list[tuple[str, str]], max_items: int = 30) -> dict[
         for j in range(i + 1, len(paras)):
             pa, pb = paras[i], paras[j]
             if pa["file"] == pb["file"] and abs(pa["idx"] - pb["idx"]) <= 1:
+                continue
+            la, lb = len(pa["cjk"]), len(pb["cjk"])
+            if (2 * min(la, lb)) / max(1, la + lb) < 0.52:
                 continue
             ga, gb = pa["ngrams"], pb["ngrams"]
             if not ga or not gb:
@@ -688,7 +820,7 @@ def detect_duplicates(docs: list[tuple[str, str]], max_items: int = 30) -> dict[
     ev_body_files: dict[str, set[str]] = defaultdict(set)
 
     for fname, text in docs:
-        cleaned = acp.mask_for_prose_structure(text)
+        cleaned = md_utils.mask_for_prose_structure(text)
         stem = Path(fname).stem.lower()
         is_bookend = stem.startswith(("intro", "epilogue", "preface", "conclusion"))
         for rx in (DUP_PCT_RE, DUP_UNIT_RE):
@@ -727,9 +859,9 @@ def detect_duplicates(docs: list[tuple[str, str]], max_items: int = 30) -> dict[
 
     return {
         "files_scanned": len(docs),
-        "near_duplicate_paragraphs": near_dups[:max_items],
-        "repeated_data_claims": repeated_data[:max_items],
-        "repeated_cases": repeated_cases[:max_items],
+        "near_duplicate_paragraphs": near_dups if lim is None else near_dups[:lim],
+        "repeated_data_claims": repeated_data if lim is None else repeated_data[:lim],
+        "repeated_cases": repeated_cases if lim is None else repeated_cases[:lim],
         "summary": {
             "near_duplicate_paragraphs": len(near_dups),
             "repeated_data_claims": len(repeated_data),
@@ -743,7 +875,8 @@ def proofread_path(
     workspace: Path | None = None,
     profile: str = "academic",
     check_duplicates: bool = False,
-    max_hits: int = 15,
+    max_hits: int | None = 15,
+    presets: list[str] | None = None,
 ) -> dict[str, Any]:
     docs: list[tuple[str, str]] = []
     if target.is_file():
@@ -760,7 +893,24 @@ def proofread_path(
         raise FileNotFoundError(f"未在 {target} 找到 .md/.txt 文件")
 
     outline = _load_json((workspace or Path(".")).resolve() / "architecture" / "02_master_outline.json")
-    sec_by_id = {s.get("id"): s for s in outline.get("sections", []) if s.get("id")}
+    sec_by_id = (
+        {s.get("id"): s for s in outline.get("sections", []) if isinstance(s, dict) and s.get("id")}
+        if isinstance(outline, dict)
+        else {}
+    )
+
+    def _doc_sort_key(item: tuple[str, str]) -> tuple[int, float, str]:
+        rel_str = item[0]
+        sec = sec_by_id.get(Path(rel_str).stem)
+        if isinstance(sec, dict) and sec.get("order") is not None:
+            try:
+                return (0, float(sec["order"]), rel_str)
+            except (TypeError, ValueError):
+                pass
+        return (1, 0.0, rel_str)
+
+    docs.sort(key=_doc_sort_key)
+    active_presets = _resolve_active_presets(workspace, presets)
 
     if len(docs) == 1 and not check_duplicates:
         fname, txt = docs[0]
@@ -772,6 +922,7 @@ def proofread_path(
             profile=profile,
             section_meta=sec_meta,
             max_hits=max_hits,
+            presets=active_presets,
         )
 
     agg_dims: dict[str, list[dict[str, Any]]] = {
@@ -783,6 +934,7 @@ def proofread_path(
     }
     total_cjk = 0
     high_u = high_q = med_r = low_r = 0
+    seen_expanded: set[str] = set()
 
     for fname, txt in docs:
         sec_meta = sec_by_id.get(Path(fname).stem)
@@ -792,7 +944,9 @@ def proofread_path(
             workspace=workspace,
             profile=profile,
             section_meta=sec_meta,
-            max_hits=max_hits,
+            max_hits=None,
+            presets=active_presets,
+            expanded_acronyms=seen_expanded,
         )
         total_cjk += r["cjk_chars"]
         high_u += r["assessment"]["high_risk_unquoted"]
@@ -801,6 +955,15 @@ def proofread_path(
         low_r += r["assessment"]["low_risk"]
         for k in agg_dims:
             agg_dims[k].extend(r["dimensions"][k])
+
+    agg_dims["political_safety"].sort(
+        key=lambda x: (
+            {"high": 0, "medium": 1, "low": 2}[x["risk"]],
+            0 if not x["in_quote"] else 1,
+            x["file"],
+            x["line"],
+        )
+    )
 
     counts = {k: len(v) for k, v in agg_dims.items()}
     is_press = profile == "cn-press"
@@ -818,12 +981,22 @@ def proofread_path(
     else:
         publishability = "基本可出版"
 
+    unlimited = max_hits is None or max_hits <= 0
+    pol_limit = None if unlimited else max(max_hits, sum(1 for x in agg_dims["political_safety"] if x["risk"] == "high"))
+    sliced_dims: dict[str, list[dict[str, Any]]] = {}
+    for k, items in agg_dims.items():
+        if k == "political_safety":
+            sliced_dims[k] = items if pol_limit is None else items[:pol_limit]
+        else:
+            sliced_dims[k] = items if unlimited else items[:max_hits]
+
     dups = detect_duplicates(docs, max_items=max_hits) if (check_duplicates or len(docs) > 1) else None
 
     return {
         "files": [f for f, _ in docs],
         "file_count": len(docs),
         "profile": profile,
+        "terminology_presets": active_presets,
         "cjk_chars": total_cjk,
         "assessment": {
             "political_safety_status": safety_status,
@@ -834,7 +1007,9 @@ def proofread_path(
             "low_risk": low_r,
         },
         "counts": counts,
-        "dimensions": {k: v[:max_hits] for k, v in agg_dims.items()},
+        "dimensions": sliced_dims,
+        "truncated": {k: len(agg_dims[k]) > len(sliced_dims[k]) for k in agg_dims},
+        "max_hits": max_hits,
         "duplicates": dups,
     }
 
@@ -844,6 +1019,7 @@ def format_editorial_report(result: dict[str, Any]) -> str:
     a = result["assessment"]
     c = result["counts"]
     d = result["dimensions"]
+    trunc_map = result.get("truncated") or {}
     dups = result.get("duplicates")
     scope = (
         f"{result['files'][0]}（{result['cjk_chars']:,} 纯汉字）"
@@ -876,15 +1052,16 @@ def format_editorial_report(result: dict[str, Any]) -> str:
 
     priorities: list[str] = []
     if a["high_risk_unquoted"] > 0:
-        first = next(x for x in d["political_safety"] if x["risk"] == "high" and not x["in_quote"])
-        priorities.append(f"优先修正政治安全高风险项（如 `{first['file']}:L{first['line']}` 的“{first['match']}” → “{first['suggestion']}”）。")
-    if c["terminology_norms"] > 0:
+        first = next((x for x in d["political_safety"] if x["risk"] == "high" and not x["in_quote"]), None)
+        if first:
+            priorities.append(f"优先修正政治安全高风险项（如 `{first['file']}:L{first['line']}` 的“{first['match']}” → “{first['suggestion']}”）。")
+    if c["terminology_norms"] > 0 and d["terminology_norms"]:
         first = d["terminology_norms"][0]
         priorities.append(f"统一政策/规划术语规范（如 `{first['file']}:L{first['line']}` 的“{first['match']}” → “{first['canonical']}”）。")
-    if c["ai_monograph_traces"] > 0:
+    if c["ai_monograph_traces"] > 0 and d["ai_monograph_traces"]:
         first = d["ai_monograph_traces"][0]
         priorities.append(f"清除专著级 AI 痕迹：{first['label']}（`{first['file']}:L{first['line']}`）。")
-    if c["logic_and_structure"] > 0:
+    if c["logic_and_structure"] > 0 and d["logic_and_structure"]:
         first = d["logic_and_structure"][0]
         priorities.append(f"补强论证/对策闭环：{first['label']}（`{first['file']}:L{first['line']}`）。")
     if dups and sum(dups["summary"].values()) > 0:
@@ -896,29 +1073,38 @@ def format_editorial_report(result: dict[str, Any]) -> str:
     for idx, p in enumerate(priorities[:5], start=1):
         lines.append(f"{idx}. {p}")
 
+    def _append_truncation_notice(dim_key: str) -> None:
+        if trunc_map.get(dim_key):
+            lines.append(f"（展示前 {len(d[dim_key])} / 共 {c[dim_key]} 条，传 --max-hits 0 查看全量）")
+
     # Detailed dimension listings
     if d["political_safety"]:
         lines.extend(["", "## 一、政治安全审查"])
+        _append_truncation_notice("political_safety")
         for it in d["political_safety"]:
             lines.append(
                 f"- 【政治安全】{it['risk_badge']} `{it['file']}:L{it['line']}` 原文：`{it['match']}` → 建议：{it['suggestion']}（{it['note']}）"
             )
     if d["ai_monograph_traces"]:
         lines.extend(["", "## 二、专著级 AI 文体痕迹诊断"])
+        _append_truncation_notice("ai_monograph_traces")
         for it in d["ai_monograph_traces"]:
             lines.append(f"- 【AI痕迹】`{it['file']}:L{it['line']}` **{it['label']}**（{it['count']} 处）— {it['suggestion']}")
     if d["terminology_norms"]:
         lines.extend(["", "## 三、政策术语规范核查"])
+        _append_truncation_notice("terminology_norms")
         for it in d["terminology_norms"]:
             lines.append(
                 f"- 【术语规范】`{it['file']}:L{it['line']}` `{it['match']}` → 规范表述：`{it['canonical']}`（{it['note']}）"
             )
     if d["logic_and_structure"]:
         lines.extend(["", "## 四、论证结构与对策逻辑审查"])
+        _append_truncation_notice("logic_and_structure")
         for it in d["logic_and_structure"]:
             lines.append(f"- 【逻辑结构】`{it['file']}:L{it['line']}` **{it['label']}** — {it['suggestion']}")
     if d["orthography_and_punctuation"]:
         lines.extend(["", "## 五、文字、数字与标点规范"])
+        _append_truncation_notice("orthography_and_punctuation")
         for it in d["orthography_and_punctuation"]:
             lines.append(f"- 【文字表达】`{it['file']}:L{it['line']}` **{it['label']}** `{it['match']}` — {it['suggestion']}")
     if dups and sum(dups["summary"].values()) > 0:
@@ -971,6 +1157,11 @@ def parse_args() -> argparse.Namespace:
         help="Shorthand alias for --profile cn-press.",
     )
     parser.add_argument(
+        "--presets",
+        default=None,
+        help="Comma-separated terminology presets (e.g. general_cn_policy,law_and_governance) or 'none' to disable built-in presets.",
+    )
+    parser.add_argument(
         "--check-duplicates",
         action="store_true",
         help="Run cross-chapter duplicate paragraph, statistical claim, and [EV-...] case checks.",
@@ -981,7 +1172,7 @@ def parse_args() -> argparse.Namespace:
         "--max-hits",
         type=int,
         default=15,
-        help="Maximum findings listed per dimension (default: 15).",
+        help="Maximum findings listed per dimension (default: 15; 0 for unlimited).",
     )
     return parser.parse_args()
 
@@ -996,12 +1187,22 @@ def main() -> int:
         return 1
 
     profile = "cn-press" if args.press_check else _resolve_profile(workspace, args.profile)
+    presets: list[str] | None = None
+    if args.presets is not None:
+        raw_p = args.presets.strip()
+        if raw_p.lower() == "none" or raw_p == "":
+            presets = []
+        else:
+            presets = [p.strip() for p in raw_p.split(",") if p.strip()]
+    max_hits = None if args.max_hits <= 0 else args.max_hits
+
     result = proofread_path(
         target,
         workspace=workspace,
         profile=profile,
         check_duplicates=args.check_duplicates,
-        max_hits=args.max_hits,
+        max_hits=max_hits,
+        presets=presets,
     )
     rendered = json.dumps(result, ensure_ascii=False, indent=2) if args.json else format_editorial_report(result)
     if args.out:

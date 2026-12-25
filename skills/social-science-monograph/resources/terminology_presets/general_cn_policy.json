@@ -1,0 +1,56 @@
+{
+  "name": "general_cn_policy",
+  "description": "通用中国政治与公共政策规范术语预设（供政策研究与社科专著校对复用）。",
+  "rules": [
+    {
+      "pattern": "中国特色现代化",
+      "canonical": "中国式现代化",
+      "note": "旧表述，须统一为“中国式现代化”。",
+      "is_regex": false,
+      "scan_keep_quotes": false
+    },
+    {
+      "pattern": "新型质态生产力|新型生产力",
+      "canonical": "新质生产力",
+      "note": "政策核心术语不准确，须统一为“新质生产力”。",
+      "is_regex": true,
+      "scan_keep_quotes": false
+    },
+    {
+      "pattern": "高品质发展",
+      "canonical": "高质量发展",
+      "note": "官方规范表述为“高质量发展”。",
+      "is_regex": false,
+      "scan_keep_quotes": false
+    },
+    {
+      "pattern": "全程民主",
+      "canonical": "全过程人民民主",
+      "note": "不可省略为“全程民主”。",
+      "is_regex": false,
+      "scan_keep_quotes": false
+    },
+    {
+      "pattern": "均等富裕|共同富庶",
+      "canonical": "扎实推动共同富裕 / 共同富裕",
+      "note": "须使用官方规范表述“共同富裕”。",
+      "is_regex": true,
+      "scan_keep_quotes": false
+    },
+    {
+      "pattern": "双碳战略",
+      "canonical": "碳达峰碳中和目标 / “双碳”目标",
+      "note": "官方规范用“目标”而非“双碳战略”。",
+      "is_regex": false,
+      "scan_keep_quotes": false
+    },
+    {
+      "pattern": "(?<![“\"《「])(?:十四五|十五五)规划",
+      "canonical": "“十四五”规划 / “十五五”规划",
+      "note": "规划简称须加引号。",
+      "is_regex": true,
+      "scan_keep_quotes": true
+    }
+  ],
+  "acronym_expansions": []
+}

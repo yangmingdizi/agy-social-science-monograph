@@ -10,6 +10,64 @@ import sys
 from pathlib import Path
 
 
+ALL_SCRIPTS = (
+    "md_utils.py",
+    "validate_architecture.py",
+    "audit_chinese_prose.py",
+    "press_proofread.py",
+    "verify_section.py",
+    "book_status.py",
+    "compile_book.py",
+)
+SCHEMA_FILES = (
+    "concept_dictionary.schema.json",
+    "master_outline.schema.json",
+)
+
+
+def _sync_tooling(target: Path, script_dir: Path, skill_root: Path, resources_dir: Path) -> list[str]:
+    """Copy scripts, schemas, references, and terminology presets into the workspace."""
+    updated: list[str] = []
+
+    scripts_dst = target / "scripts"
+    schemas_dst = target / "architecture" / "schemas"
+    refs_dst = target / "architecture" / "references"
+    presets_dst = target / "architecture" / "terminology_presets"
+    for d in (scripts_dst, schemas_dst, refs_dst, presets_dst):
+        d.mkdir(parents=True, exist_ok=True)
+
+    for helper_name in ALL_SCRIPTS:
+        src = script_dir / helper_name
+        dst = scripts_dst / helper_name
+        if src.exists():
+            shutil.copyfile(src, dst)
+            dst.chmod(0o755)
+            updated.append(f"scripts/{helper_name}")
+
+    for schema_name in SCHEMA_FILES:
+        src = resources_dir / schema_name
+        dst = schemas_dst / schema_name
+        if src.exists():
+            shutil.copyfile(src, dst)
+            updated.append(f"architecture/schemas/{schema_name}")
+
+    refs_src = skill_root / "references"
+    if refs_src.exists():
+        for src in sorted(refs_src.glob("*.md")):
+            dst = refs_dst / src.name
+            shutil.copyfile(src, dst)
+            updated.append(f"architecture/references/{src.name}")
+
+    presets_src = resources_dir / "terminology_presets"
+    if presets_src.exists():
+        for src in sorted(presets_src.glob("*.json")):
+            dst = presets_dst / src.name
+            shutil.copyfile(src, dst)
+            updated.append(f"architecture/terminology_presets/{src.name}")
+
+    return updated
+
+
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Scaffold a Book-as-Code workspace for a long-form social science monograph."
@@ -48,6 +106,11 @@ def parse_args() -> argparse.Namespace:
         help="Default proofreading profile stored in 02_master_outline.json (default: academic).",
     )
     parser.add_argument(
+        "--terminology-presets",
+        default="",
+        help="Comma-separated terminology presets to store in 02_master_outline.json (or 'none' for empty list).",
+    )
+    parser.add_argument(
         "--no-git",
         action="store_true",
         help="Skip initializing a Git repository in the target directory.",
@@ -57,11 +120,20 @@ def parse_args() -> argparse.Namespace:
         action="store_true",
         help="Overwrite existing starter skeleton JSON/MD files in architecture/.",
     )
+    parser.add_argument(
+        "--upgrade",
+        action="store_true",
+        help="Upgrade scripts, schemas, references, and terminology presets without overwriting project content.",
+    )
     return parser.parse_args()
 
 
 def main() -> int:
     args = parse_args()
+    if args.upgrade and args.force:
+        print("[ERROR] --upgrade and --force are mutually exclusive.", file=sys.stderr)
+        return 1
+
     script_dir = Path(__file__).resolve().parent
     skill_root = script_dir.parent
     resources_dir = skill_root / "resources"
@@ -69,10 +141,23 @@ def main() -> int:
     target = Path(args.target).resolve()
     target.mkdir(parents=True, exist_ok=True)
 
+    # Upgrade mode: refresh scripts, schemas, references, and presets only
+    if args.upgrade:
+        updated_files = _sync_tooling(target, script_dir, skill_root, resources_dir)
+        summary = {
+            "workspace": str(target),
+            "upgraded": True,
+            "updated_files": updated_files,
+        }
+        print(json.dumps(summary, ensure_ascii=False, indent=2))
+        return 0
+
     # Create standard Book-as-Code directory hierarchy
     dirs = [
         target / "architecture" / "summaries",
         target / "architecture" / "schemas",
+        target / "architecture" / "references",
+        target / "architecture" / "terminology_presets",
         target / "architecture" / "reviews",
         target / "evidence",
         target / "manuscript",
@@ -96,26 +181,17 @@ def main() -> int:
                     encoding="utf-8",
                 )
 
-    # 2. Copy black-box helper scripts into project scripts/ so workflows are self-contained
-    for helper_name in (
-        "audit_chinese_prose.py",
-        "press_proofread.py",
-        "verify_section.py",
-        "book_status.py",
-        "compile_book.py",
-    ):
-        src = script_dir / helper_name
-        dst = target / "scripts" / helper_name
-        if src.exists():
-            shutil.copyfile(src, dst)
-            dst.chmod(0o755)
+    # 2. Copy helper scripts, JSON schemas, references, and terminology presets
+    synced_files = _sync_tooling(target, script_dir, skill_root, resources_dir)
 
-    # 3. Copy JSON schemas for reference & validation
-    for schema_name in ("concept_dictionary.schema.json", "master_outline.schema.json"):
-        src = resources_dir / schema_name
-        dst = target / "architecture" / "schemas" / schema_name
-        if src.exists():
-            shutil.copyfile(src, dst)
+    # 3. Copy starter evidence template if absent (or --force)
+    evidence_src = resources_dir / "evidence_template.md"
+    evidence_dst = target / "evidence" / "vol0_evidence.md"
+    installed_evidence: list[str] = []
+    if evidence_src.exists():
+        if not evidence_dst.exists() or args.force:
+            shutil.copyfile(evidence_src, evidence_dst)
+        installed_evidence.append("evidence/vol0_evidence.md")
 
     # 4. Create starter skeleton files if absent
     recommended_sections = max(5, math.ceil(args.target_chars / max(2000, args.section_chars)))
@@ -160,6 +236,14 @@ def main() -> int:
             encoding="utf-8",
         )
 
+    raw_presets = args.terminology_presets.strip()
+    terminology_presets: list[str] | None = None
+    if raw_presets:
+        if raw_presets.lower() == "none":
+            terminology_presets = []
+        else:
+            terminology_presets = [p.strip() for p in raw_presets.split(",") if p.strip()]
+
     outline_path = target / "architecture" / "02_master_outline.json"
     if not outline_path.exists() or args.force:
         starter_outline = {
@@ -198,6 +282,8 @@ def main() -> int:
                 }
             ],
         }
+        if terminology_presets is not None:
+            starter_outline["terminology_presets"] = terminology_presets
         outline_path.write_text(
             json.dumps(starter_outline, ensure_ascii=False, indent=2) + "\n",
             encoding="utf-8",
@@ -225,13 +311,12 @@ def main() -> int:
             "architecture/00_core_thesis.md",
             "architecture/01_concept_dictionary.json",
             "architecture/02_master_outline.json",
-            "scripts/audit_chinese_prose.py",
-            "scripts/press_proofread.py",
-            "scripts/verify_section.py",
-            "scripts/book_status.py",
-            "scripts/compile_book.py",
+            *installed_evidence,
+            *synced_files,
         ],
     }
+    if terminology_presets is not None:
+        summary["terminology_presets"] = terminology_presets
     print(json.dumps(summary, ensure_ascii=False, indent=2))
     return 0
 
